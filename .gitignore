@@ -97,3 +97,5 @@ frontend/src-tauri/binaries/
 /private/
 **/meeting_saved_closed_caption*.txt
 **/audio_transcript*.txt
+
+/validation-output/
