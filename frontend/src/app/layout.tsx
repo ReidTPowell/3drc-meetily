@@ -1,12 +1,14 @@
 'use client'
 
 import './globals.css'
+import { ThemeProvider } from '@/contexts/ThemeContext'
+import { ThemedToaster } from '@/components/ThemedToaster'
 import { Source_Sans_3 } from 'next/font/google'
 import Sidebar from '@/components/Sidebar'
 import { SidebarProvider } from '@/components/Sidebar/SidebarProvider'
 import MainContent from '@/components/MainContent'
 import AnalyticsProvider from '@/components/AnalyticsProvider'
-import { Toaster, toast } from 'sonner'
+import { toast } from 'sonner'
 import "sonner/dist/styles.css"
 import { useState, useEffect, useCallback } from 'react'
 import { listen, UnlistenFn } from '@tauri-apps/api/event'
@@ -24,7 +26,7 @@ import { UpdateCheckProvider } from '@/components/UpdateCheckProvider'
 import { RecordingPostProcessingProvider } from '@/contexts/RecordingPostProcessingProvider'
 import { ImportAudioDialog, ImportDropOverlay } from '@/components/ImportAudio'
 import { ImportDialogProvider } from '@/contexts/ImportDialogContext'
-import { isAudioExtension, getAudioFormatsDisplayList } from '@/constants/audioFormats'
+import { isMediaExtension, getMediaFormatsDisplayList } from '@/constants/audioFormats'
 
 
 const sourceSans3 = Source_Sans_3({
@@ -134,7 +136,7 @@ export default function RootLayout({
 
     if (!betaFeatures.importAndRetranscribe) {
       toast.error('Beta feature disabled', {
-        description: 'Enable "Import Audio & Retranscribe" in Settings > Beta to use this feature.'
+        description: 'Enable "Import Audio/Video & Retranscribe" in Settings > Beta to use this feature.'
       });
       return;
     }
@@ -142,7 +144,7 @@ export default function RootLayout({
     // Find the first audio file
     const audioFile = paths.find(p => {
       const ext = p.split('.').pop()?.toLowerCase();
-      return !!ext && isAudioExtension(ext);
+      return !!ext && isMediaExtension(ext);
     });
 
     if (audioFile) {
@@ -150,8 +152,8 @@ export default function RootLayout({
       setImportFilePath(audioFile);
       setShowImportDialog(true);
     } else if (paths.length > 0) {
-      toast.error('Please drop an audio file', {
-        description: `Supported formats: ${getAudioFormatsDisplayList()}`
+      toast.error('Please drop an audio or video file', {
+        description: `Supported formats: ${getMediaFormatsDisplayList()}`
       });
     }
   }, []);
@@ -231,8 +233,10 @@ export default function RootLayout({
   }
 
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
+      <head><script dangerouslySetInnerHTML={{ __html: `try{var m=localStorage.getItem('meetily.appearance');var d=m==='dark'||(m!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.classList.toggle('dark',d);document.documentElement.style.colorScheme=d?'dark':'light'}catch(e){}` }} /></head>
       <body className={`${sourceSans3.variable} font-sans antialiased`}>
+        <ThemeProvider>
         <AnalyticsProvider>
           <RecordingStateProvider>
             <TranscriptProvider>
@@ -276,7 +280,8 @@ export default function RootLayout({
           </RecordingStateProvider>
         </AnalyticsProvider>
 
-        <Toaster position="bottom-center" richColors closeButton />
+        <ThemedToaster />
+        </ThemeProvider>
       </body>
     </html>
   )

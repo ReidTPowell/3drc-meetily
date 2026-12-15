@@ -77,3 +77,23 @@ experiments/
 target/
 
 frontend/src-tauri/binaries/
+# 3DRC generated/runtime and private meeting data
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.onnx
+*.exe
+*.dll
+*.pdb
+*.m4a
+*.vtt
+*.srt
+.env.*
+!.env.example
+!frontend/.env.example
+/recordings/
+/meeting-data/
+/private/
+**/meeting_saved_closed_caption*.txt
+**/audio_transcript*.txt

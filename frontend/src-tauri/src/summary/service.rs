@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Emitter};
 use tokio_util::sync::CancellationToken;
 use log::{error, info, warn};
 
@@ -503,6 +503,17 @@ impl SummaryService {
                 return;
             }
         };
+        let scientific_context = if template_id == crate::scientific_report::TEMPLATE_ID {
+            match crate::scientific_report::prepare(&_app,&pool,&meeting_id,&cancellation_token).await {
+                Ok(context)=>Some(context),
+                Err(error)=>{let _=_app.emit("scientific-vision-progress",serde_json::json!({"meeting_id":meeting_id,"completed":0,"total":0,"stage":"error"}));Self::fail_and_cleanup(&pool,&meeting_id,started_at,&error).await;return;}
+            }
+        } else { None };
+        let text=scientific_context.as_ref().and_then(|c|c.corrected_transcript.clone()).unwrap_or(text);
+        // The verified vision model also synthesizes scientific reports through the same gateway.
+        let model_name=if provider==LLMProvider::CustomOpenAI {scientific_context.as_ref().and_then(|c|c.evidence.vision_model.clone()).unwrap_or(model_name)}else{model_name};
+        let custom_openai_max_tokens=if scientific_context.is_some() && provider==LLMProvider::CustomOpenAI {Some(custom_openai_max_tokens.unwrap_or(16384).max(16384))}else{custom_openai_max_tokens};
+        let custom_prompt = scientific_context.as_ref().map(|context| context.enrich_prompt(&custom_prompt)).unwrap_or(custom_prompt);
         let template_fingerprint = template_cache_fingerprint(&template);
 
         let cache_source = build_summary_cache_source(
@@ -574,7 +585,11 @@ impl SummaryService {
         let duration = start_time.elapsed().as_secs_f64();
 
         match result {
-            Ok(generated) => {
+            Ok(mut generated) => {
+                if let Some(context) = &scientific_context {
+                    if let Err(error)=context.validate_generated(&generated.final_markdown){Self::fail_and_cleanup(&pool,&meeting_id,started_at,&error).await;return;}
+                    generated.final_markdown = context.render(&generated.final_markdown);
+                }
                 info!(
                     "✓ Successfully processed {} chunks for meeting_id: {}. Duration: {:.2}s",
                     generated.successful_chunk_count, meeting_id, duration

@@ -21,6 +21,7 @@ import {
   SummaryLanguageStorage,
 } from '@/lib/summary-language-preferences';
 import { hasVisibleSummaryContent } from '@/lib/summary-content';
+import { invoke } from '@tauri-apps/api/core';
 
 interface SummaryPanelProps {
   meeting: {
@@ -86,6 +87,7 @@ export function SummaryPanel({
   onOpenModelSettings,
 }: SummaryPanelProps) {
   const [summaryLang, setSummaryLang] = useState<string | null>(null);
+  const [isExporting, setIsExporting] = useState(false);
   const [summaryLangStorage, setSummaryLangStorage] = useState<SummaryLanguageStorage>('metadata');
   const [langPickerOpen, setLangPickerOpen] = useState(false);
   const languageLoadVersionRef = useRef(0);
@@ -211,6 +213,16 @@ export function SummaryPanel({
   };
 
   const isSummaryLoading = summaryStatus === 'processing' || summaryStatus === 'summarizing' || summaryStatus === 'regenerating';
+  const exportReport = async () => {
+    if (!summaryRef.current || isExporting) return;
+    setIsExporting(true);
+    try {
+      const html = await summaryRef.current.getHTML();
+      const saved = await invoke<string | null>('scientific_export_report', { html });
+      if (saved) toast.success('Illustrated report exported', { description: 'Saved as a self-contained HTML file with embedded crops. Open it in a browser or print it to PDF.' });
+    } catch { toast.error('Could not export the illustrated report'); }
+    finally { setIsExporting(false); }
+  };
   const hasSummary = hasVisibleSummaryContent(aiSummary);
 
   const languageSlot = (
@@ -274,6 +286,9 @@ export function SummaryPanel({
                 onSave={onSaveAll}
                 onCopy={onCopySummary}
               />
+              <Button type="button" variant="outline" size="sm" disabled={isExporting} onClick={() => void exportReport()} className="mt-2 w-full">
+                {isExporting ? 'Preparing report...' : 'Export illustrated report'}
+              </Button>
             </div>
           )}
         </div>
@@ -283,7 +298,7 @@ export function SummaryPanel({
         <div className="flex items-center justify-center flex-1">
           <div className="text-center">
             <div className="inline-block animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-blue-500 mb-4"></div>
-            <p className="text-gray-600">Generating AI Summary...</p>
+            <p className="text-gray-600">{selectedTemplate === 'scientific_review' ? 'Reviewing scientific evidence and generating the report...' : 'Generating AI Summary...'}</p>
           </div>
         </div>
       ) : !hasSummary ? (

@@ -5,6 +5,8 @@ import { usePathname, useRouter } from 'next/navigation';
 import Analytics from '@/lib/analytics';
 import { invoke } from '@tauri-apps/api/core';
 import { useRecordingState } from '@/contexts/RecordingStateContext';
+import { conversationItems, type GroupMembership } from '@/lib/conversation-folders';
+import type { TranscriptSourcesConfig } from '@/components/TranscriptSourceSettings';
 import type { SummaryProcessResponse } from '@/types';
 
 
@@ -83,6 +85,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
   const [doodlePath, setDoodlePath] = useState<string | null>(null);
   const [doodleDate, setDoodleDate] = useState<string | null>(null);
   const [meetings, setMeetings] = useState<CurrentMeeting[]>([]);
+  const [memberships,setMemberships]=useState<GroupMembership[]>([]);
   const [sidebarItems, setSidebarItems] = useState<SidebarItem[]>([]);
   const [isMeetingActive, setIsMeetingActive] = useState(false);
   const [searchResults, setSearchResults] = useState<any[]>([]);
@@ -120,6 +123,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
           title: meeting.title
         }));
         setMeetings(transformedMeetings);
+        setMemberships(await invoke<GroupMembership[]>('conversation_groups').catch(()=>[]));
         Analytics.trackBackendConnection(true);
       } catch (error) {
         console.error('Error fetching meetings:', error);
@@ -141,17 +145,34 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
     fetchSettings();
   }, []);
 
-  const baseItems: SidebarItem[] = [
-    {
-      id: 'meetings',
-      title: 'Meeting Notes',
-      type: 'folder' as const,
-      children: [
-        ...meetings.map(meeting => ({ id: meeting.id, title: meeting.title, type: 'file' as const }))
-      ]
-    },
-  ];
+  const baseItems: SidebarItem[] = conversationItems(meetings,memberships);
 
+  // The library remains local; no summary or gateway request is started by sync.
+  useEffect(()=>{
+    if(!serverAddress)return;
+    let disposed=false;
+    let syncing=false;
+    let autoSync=false;
+    const cleanups:(()=>void)[]=[];
+    const refreshConfig=async()=>{autoSync=(await invoke<TranscriptSourcesConfig>('transcript_source_settings')).auto_sync;};
+    const sync=async()=>{
+      if(disposed||syncing||isRecording||!autoSync)return;
+      syncing=true;
+      try{await invoke('sync_transcript_sources',{groupOnly:false});}catch{/* Settings shows actionable manual-sync errors. */}finally{syncing=false;}
+    };
+    void (async()=>{
+      try{
+        const {listen}=await import('@tauri-apps/api/event');
+        for(const [name,callback] of [
+          ['transcript-sources-synced',()=>void fetchMeetings()],
+          ['transcript-sources-settings-changed',()=>{void refreshConfig();void fetchMeetings();}],
+        ] as const){const off=await listen(name,callback);if(disposed)off();else cleanups.push(off);}
+        await refreshConfig();await sync();
+      }catch{/* A failed library does not block recording or meeting navigation. */}
+    })();
+    const timer=setInterval(()=>void sync(),5*60*1000);
+    return()=>{disposed=true;clearInterval(timer);cleanups.forEach(off=>off());};
+  },[serverAddress,isRecording,fetchMeetings]);
 
   const toggleCollapse = () => {
     setIsCollapsed(!isCollapsed);
@@ -168,7 +189,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
   // Update sidebar items when meetings change
   useEffect(() => {
     setSidebarItems(baseItems);
-  }, [meetings]);
+  }, [meetings,memberships]);
 
   // Function to handle recording toggle from sidebar
   const handleRecordingToggle = () => {

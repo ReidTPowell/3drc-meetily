@@ -35,6 +35,8 @@ import { useConfig } from '@/contexts/ConfigContext';
 import { useImportAudio, ImportResult } from '@/hooks/useImportAudio';
 import { useRouter } from 'next/navigation';
 import { useSidebar } from '../Sidebar/SidebarProvider';
+import { getMediaFormatsDisplayList } from '@/constants/audioFormats';
+import { invoke } from '@tauri-apps/api/core';
 import { LANGUAGES } from '@/constants/languages';
 import { useTranscriptionModels, ModelOption } from '@/hooks/useTranscriptionModels';
 
@@ -75,6 +77,13 @@ export function ImportAudioDialog({
   const { selectedLanguage, transcriptModelConfig } = useConfig();
 
   const [title, setTitle] = useState('');
+  const [extractScreenshots, setExtractScreenshots] = useState(true);
+  const [generateReport, setGenerateReport] = useState(true);
+  const [separateSpeakers, setSeparateSpeakers] = useState(true);
+  const [expectedSpeakers, setExpectedSpeakers] = useState('');
+  const [reportRunning, setReportRunning] = useState(false);
+  const openRef = useRef(open);
+  openRef.current = open;
   const [selectedLang, setSelectedLang] = useState(selectedLanguage || 'auto');
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [titleModifiedByUser, setTitleModifiedByUser] = useState(false);
@@ -95,13 +104,14 @@ export function ImportAudioDialog({
   } = useTranscriptionModels(transcriptModelConfig);
 
   const handleImportComplete = useCallback((result: ImportResult) => {
-    toast.success(`Import complete! ${result.segments_count} segments created.`);
-
-    // Refresh meetings list then navigate to the imported meeting
-    refetchMeetings();
-    onComplete?.();
-    onOpenChange(false);
-    router.push(`/meeting-details?id=${result.meeting_id}`);
+    const openMeeting = () => router.push(`/meeting-details?id=${result.meeting_id}`);
+    toast.success(`Imported ${result.segments_count} transcript segments and ${result.screenshots_count || 0} screenshots.`, {
+      description: result.summary_started ? 'Scientific report is processing in the background.' : undefined,
+      action: { label: 'Open meeting', onClick: openMeeting },
+    });
+    if (result.summary_error) toast.warning(result.summary_error);
+    refetchMeetings(); onComplete?.();
+    if (openRef.current) { onOpenChange(false); openMeeting(); }
   }, [router, refetchMeetings, onComplete, onOpenChange]);
 
   const handleImportError = useCallback((error: string) => {
@@ -115,6 +125,7 @@ export function ImportAudioDialog({
     error,
     isProcessing,
     isBusy,
+    result,
     selectFile,
     validateFile,
     startImport,
@@ -133,12 +144,17 @@ export function ImportAudioDialog({
 
     // Only initialize when transitioning from closed (false) to open (true)
     if (open && !wasOpen) {
+      if (isProcessing) return;
       reset();
       resetSelection();
       setTitle('');
       setTitleModifiedByUser(false);
       setSelectedLang(selectedLanguage || 'auto');
       setShowAdvanced(false);
+      setExtractScreenshots(true);
+      setGenerateReport(true);
+      setSeparateSpeakers(true);
+      setExpectedSpeakers('');
 
       // Validate preselected file if provided
       if (preselectedFile) {
@@ -152,7 +168,7 @@ export function ImportAudioDialog({
       // Fetch available models using centralized hook
       fetchModels();
     }
-  }, [open, preselectedFile, selectedLanguage, transcriptModelConfig, reset, resetSelection, validateFile, fetchModels]);
+  }, [open, preselectedFile, selectedLanguage, transcriptModelConfig, reset, resetSelection, validateFile, fetchModels, isProcessing]);
 
   // Update title when fileInfo changes
   useEffect(() => {
@@ -192,51 +208,67 @@ export function ImportAudioDialog({
       title || fileInfo.filename,
       isParakeetModel ? null : selectedLang === 'auto' ? null : selectedLang,
       selectedModel?.name || null,
-      selectedModel?.provider || null
+      selectedModel?.provider || null,
+      !!fileInfo.has_video && extractScreenshots,
+      separateSpeakers,
+      expectedSpeakers ? Number(expectedSpeakers) : null,
+      generateReport
     );
   };
 
   const handleCancel = async () => {
     if (isProcessing) {
       await cancelImport();
-      toast.info('Import cancelled');
+      toast.info('Cancellation requested');
     }
     onOpenChange(false);
   };
 
-  // Prevent closing during processing
-  const handleOpenChange = (newOpen: boolean) => {
-    if (!newOpen && isProcessing) {
-      return;
-    }
-    onOpenChange(newOpen);
-  };
+  // The component remains mounted after closing; the native worker owns the job.
+  const handleOpenChange = (newOpen: boolean) => onOpenChange(newOpen);
 
-  const handleEscapeKeyDown = (event: KeyboardEvent) => {
-    if (isProcessing) {
-      event.preventDefault();
-    }
-  };
-
-  const handleInteractOutside = (event: Event) => {
-    if (isProcessing) {
-      event.preventDefault();
-    }
-  };
+  useEffect(() => {
+    if (!result?.summary_started) { setReportRunning(false); return; }
+    let cancelled = false;
+    setReportRunning(true);
+    const check = async () => {
+      try {
+        const summary = await invoke<{status:string}>('api_get_summary', { meetingId: result.meeting_id });
+        if (cancelled) return;
+        if (['completed', 'error', 'failed', 'cancelled'].includes(summary.status)) {
+          setReportRunning(false);
+          clearInterval(timer);
+          if (summary.status === 'completed') toast.success('Scientific report ready', { action: { label: 'Open meeting', onClick: () => router.push(`/meeting-details?id=${result.meeting_id}`) } });
+          else if (summary.status !== 'cancelled') toast.warning('Report generation needs attention. Open the imported meeting to retry.');
+        }
+      } catch { /* The saved meeting remains available if status polling fails. */ }
+    };
+    const timer = setInterval(check, 2000); void check();
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [result, router]);
 
   return (
+    <>
+    {!open && (isProcessing || reportRunning || !!error) && (
+      <div role="status" aria-live="polite" className="fixed bottom-4 right-4 z-40 max-w-sm rounded-lg border bg-white p-3 shadow-lg flex items-center gap-3">
+        <Loader2 className="h-5 w-5 animate-spin text-blue-600 shrink-0" />
+        <div className="text-sm"><p className="font-medium">{error ? 'Import needs attention' : isProcessing ? 'Import running in background' : 'Generating scientific report'}</p>
+          <p className="text-xs text-gray-600">{isProcessing ? progress?.message || 'Processing recording...' : 'You can keep using Meetily.'}</p>
+          {isProcessing && progress && <p>{progress.progress_percentage}%</p>}
+        </div>
+        <Button size="sm" variant="outline" onClick={() => isProcessing || error ? onOpenChange(true) : router.push(`/meeting-details?id=${result?.meeting_id}`)}>Details</Button>
+      </div>
+    )}
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
         className="sm:max-w-[500px]"
-        onEscapeKeyDown={handleEscapeKeyDown}
-        onInteractOutside={handleInteractOutside}
       >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             {isProcessing ? (
               <>
                 <Loader2 className="h-5 w-5 animate-spin text-blue-600" />
-                Importing Audio...
+                Importing Recording...
               </>
             ) : error ? (
               <>
@@ -251,16 +283,16 @@ export function ImportAudioDialog({
             ) : (
               <>
                 <Upload className="h-5 w-5 text-blue-600" />
-                Import Audio File
+                Import Audio or Video
               </>
             )}
           </DialogTitle>
           <DialogDescription>
             {isProcessing
-              ? progress?.message || 'Processing audio...'
+              ? progress?.message || 'Processing recording...'
               : error
               ? 'An error occurred during import'
-              : 'Import an audio file to create a new meeting with transcripts'}
+              : 'Import a recording to create a meeting with its audio transcript and video screenshots'}
           </DialogDescription>
         </DialogHeader>
 
@@ -301,6 +333,31 @@ export function ImportAudioDialog({
                     />
                   </div>
 
+                  {fileInfo.has_video && (
+                    <label className="flex items-start gap-2 text-sm text-gray-700">
+                      <input type="checkbox" className="mt-1" checked={extractScreenshots}
+                        onChange={event => setExtractScreenshots(event.target.checked)} />
+                      <span>Extract slide-change screenshots from the video
+                        <span className="block text-xs text-gray-500">Entire video frame; settled changes at least 10 seconds apart. Video and images stay local.</span>
+                      </span>
+                    </label>
+                  )}
+                  <label className="flex items-start gap-2 text-sm text-gray-700">
+                    <input type="checkbox" className="mt-1" checked={separateSpeakers}
+                      onChange={event => setSeparateSpeakers(event.target.checked)} />
+                    <span>Separate voices locally<span className="block text-xs text-gray-500">Anonymous speaker labels; you can rename them after import. Overlapping speech may remain unclear.</span></span>
+                  </label>
+                  {separateSpeakers && <label className="block text-sm text-gray-700">Expected speakers (optional)
+                    <Input type="number" min={1} max={32} placeholder="Automatic" value={expectedSpeakers}
+                      onChange={event => setExpectedSpeakers(event.target.value)} />
+                  </label>}
+                  <label className="flex items-start gap-2 text-sm text-gray-700">
+                    <input type="checkbox" className="mt-1" checked={generateReport}
+                      onChange={event => setGenerateReport(event.target.checked)} />
+                    <span>Generate scientific report after import
+                      <span className="block text-xs text-gray-500">Uses transcript and local OCR text with your configured summary model.</span>
+                    </span>
+                  </label>
                   <Button variant="outline" size="sm" onClick={handleSelectFile} className="w-full">
                     Choose Different File
                   </Button>
@@ -317,11 +374,11 @@ export function ImportAudioDialog({
                     ) : (
                       <>
                         <Upload className="h-4 w-4 mr-2" />
-                        Select Audio File
+                        Select Audio or Video
                       </>
                     )}
                   </Button>
-                  <p className="text-sm text-gray-500 mt-2">MP4, WAV, MP3, FLAC, OGG, MKV, WebM, WMA</p>
+                  <p className="text-sm text-gray-500 mt-2">{getMediaFormatsDisplayList()}</p>
                 </div>
               )}
 
@@ -445,7 +502,7 @@ export function ImportAudioDialog({
               <Button
                 onClick={handleStartImport}
                 className="bg-blue-600 hover:bg-blue-700"
-                disabled={!fileInfo}
+                disabled={!fileInfo || (separateSpeakers && !!expectedSpeakers && (!Number.isInteger(Number(expectedSpeakers)) || Number(expectedSpeakers) < 1 || Number(expectedSpeakers) > 32))}
               >
                 <Upload className="h-4 w-4 mr-2" />
                 Import
@@ -453,10 +510,13 @@ export function ImportAudioDialog({
             </>
           )}
           {isProcessing && (
+            <>
+            <Button onClick={() => onOpenChange(false)}>Run in background</Button>
             <Button variant="outline" onClick={handleCancel}>
               <X className="h-4 w-4 mr-2" />
-              Cancel
+              Cancel import
             </Button>
+            </>
           )}
           {error && (
             <>
@@ -471,5 +531,6 @@ export function ImportAudioDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    </>
   );
 }

@@ -39,3 +39,10 @@ export const AUDIO_FORMAT_DISPLAY_NAMES: Record<AudioExtension, string> = {
 export function getAudioFormatsDisplayList(): string {
   return AUDIO_EXTENSIONS.map(ext => AUDIO_FORMAT_DISPLAY_NAMES[ext]).join(', ');
 }
+
+/** Import accepts these video containers in addition to the audio formats above. */
+export const MEDIA_EXTENSIONS = [...AUDIO_EXTENSIONS, 'mov', 'm4v', 'avi', 'wmv', 'mpg', 'mpeg'] as const;
+export const isMediaExtension = (ext: string): boolean => (MEDIA_EXTENSIONS as readonly string[]).includes(ext.toLowerCase());
+export function getMediaFormatsDisplayList(): string {
+  return 'MP4, MOV, MKV, WebM, M4V, AVI, WMV, MPG, MPEG, M4A, WAV, MP3, FLAC, OGG, AAC, WMA';
+}

@@ -52,6 +52,10 @@ pub mod groq;
 pub mod openrouter;
 pub mod parakeet_engine;
 pub mod state;
+pub mod screenshots;
+pub mod scientific_report;
+pub mod speakers;
+pub mod transcript_sources;
 pub mod summary;
 pub mod tray;
 pub mod utils;
@@ -730,6 +734,24 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            scientific_report::scientific_export_report,
+            screenshots::vision::scientific_vision_settings,
+            screenshots::vision::scientific_save_vision_settings,
+            screenshots::vision::scientific_test_vision,
+            screenshots::vision::scientific_transcript_corrections,
+            screenshots::vision::screenshot_crop_image,
+            transcript_sources::transcript_source_settings,
+            transcript_sources::save_transcript_source_settings,
+            transcript_sources::select_transcript_source_folder,
+            transcript_sources::sync_transcript_sources,
+            transcript_sources::conversation_groups,
+            screenshots::screenshot_status,
+            screenshots::screenshot_sources,
+            screenshots::screenshot_preview,
+            screenshots::screenshot_select,
+            screenshots::screenshot_list,
+            screenshots::screenshot_image,
+            screenshots::screenshot_delete,
             start_recording,
             stop_recording,
             is_recording,
@@ -949,6 +971,12 @@ pub fn run() {
             audio::import::select_and_validate_audio_command,
             audio::import::validate_audio_file_command,
             audio::import::start_import_audio_command,
+            audio::import::get_import_status,
+            speakers::speaker_status,
+            speakers::start_speaker_separation,
+            speakers::cancel_speaker_separation,
+            speakers::list_meeting_speakers,
+            speakers::rename_meeting_speaker,
             audio::import::cancel_import_command,
             audio::import::is_import_in_progress_command,
         ])
@@ -963,6 +991,7 @@ pub fn run() {
                 tauri::RunEvent::Exit => {
                     log::info!("Application exiting, cleaning up resources...");
                     tauri::async_runtime::block_on(async {
+                        screenshots::stop().await;
                         // Clean up database connection and checkpoint WAL
                         if let Some(app_state) = _app_handle.try_state::<state::AppState>() {
                             log::info!("Starting database cleanup...");

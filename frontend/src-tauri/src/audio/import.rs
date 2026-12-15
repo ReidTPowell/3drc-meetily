@@ -1,9 +1,9 @@
-// Audio file import module - allows importing external audio files as new meetings
+// Import audio/video recordings as new meetings with retrospective screen evidence.
 
 use crate::api::TranscriptSegment;
 use crate::audio::decoder::{decode_audio_file, decode_audio_file_with_progress};
 use crate::audio::vad::get_speech_chunks_with_progress;
-use crate::config::{DEFAULT_WHISPER_MODEL, DEFAULT_PARAKEET_MODEL};
+use crate::config::{DEFAULT_PARAKEET_MODEL, DEFAULT_WHISPER_MODEL};
 use crate::parakeet_engine::ParakeetEngine;
 use crate::state::AppState;
 use crate::whisper_engine::WhisperEngine;
@@ -12,14 +12,14 @@ use log::{debug, error, info, warn};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
-use super::audio_processing::create_meeting_folder;
 use super::common::{create_transcript_segments, split_segment_at_silence, write_transcripts_json};
-use super::constants::AUDIO_EXTENSIONS;
+use super::constants::{IMPORT_EXTENSIONS, VIDEO_EXTENSIONS};
+use super::media_import;
 use super::recording_preferences::get_default_recordings_folder;
 
 /// Global flag to track if import is in progress
@@ -69,6 +69,7 @@ pub struct AudioFileInfo {
     pub duration_seconds: f64,
     pub size_bytes: u64,
     pub format: String,
+    pub has_video: bool,
 }
 
 /// Progress update emitted during import
@@ -86,6 +87,9 @@ pub struct ImportResult {
     pub title: String,
     pub segments_count: usize,
     pub duration_seconds: f64,
+    pub screenshots_count: usize,
+    pub summary_started: bool,
+    pub summary_error: Option<String>,
 }
 
 /// Error during import
@@ -107,6 +111,24 @@ pub struct ImportStarted {
     pub message: String,
 }
 
+#[derive(Clone, Default, Serialize)]
+pub struct ImportSnapshot {
+    pub processing: bool,
+    pub progress: Option<ImportProgress>,
+    pub result: Option<ImportResult>,
+    pub error: Option<String>,
+}
+static IMPORT_STATUS: Mutex<ImportSnapshot> = Mutex::new(ImportSnapshot {
+    processing: false,
+    progress: None,
+    result: None,
+    error: None,
+});
+#[tauri::command]
+pub fn get_import_status() -> ImportSnapshot {
+    IMPORT_STATUS.lock().unwrap().clone()
+}
+
 /// Check if import is currently in progress
 pub fn is_import_in_progress() -> bool {
     IMPORT_IN_PROGRESS.load(Ordering::SeqCst)
@@ -120,6 +142,10 @@ pub fn cancel_import() {
 /// Validate an audio file and return its info using metadata-only approach
 /// Falls back to full decode if metadata is unavailable
 pub fn validate_audio_file(path: &Path) -> Result<AudioFileInfo> {
+    validate_media_file(path, &AtomicBool::new(false))
+}
+
+fn validate_media_file(path: &Path, cancel: &AtomicBool) -> Result<AudioFileInfo> {
     // Check file exists
     if !path.exists() {
         return Err(anyhow!("File does not exist: {}", path.display()));
@@ -132,17 +158,19 @@ pub fn validate_audio_file(path: &Path) -> Result<AudioFileInfo> {
         .map(|e| e.to_lowercase())
         .unwrap_or_default();
 
-    if !AUDIO_EXTENSIONS.contains(&extension.as_str()) {
+    if !IMPORT_EXTENSIONS.contains(&extension.as_str()) {
         return Err(anyhow!(
             "Unsupported format: .{}. Supported: {}",
             extension,
-            AUDIO_EXTENSIONS.join(", ")
+            IMPORT_EXTENSIONS.join(", ")
         ));
     }
 
     // Get file size
-    let metadata = std::fs::metadata(path)
-        .map_err(|e| anyhow!("Cannot read file: {}", e))?;
+    let metadata = std::fs::metadata(path).map_err(|e| anyhow!("Cannot read file: {}", e))?;
+    if !metadata.is_file() {
+        return Err(anyhow!("Choose a local audio or video file."));
+    }
     let size_bytes = metadata.len();
 
     // Check file size limit
@@ -158,26 +186,32 @@ pub fn validate_audio_file(path: &Path) -> Result<AudioFileInfo> {
     let filename = path
         .file_stem()
         .and_then(|s| s.to_str())
-        .unwrap_or("Imported Audio")
+        .unwrap_or("Imported Recording")
         .to_string();
 
-    // Try fast metadata-only validation first
-    let duration_seconds = match extract_duration_from_metadata(path) {
-        Ok(duration) => {
-            debug!(
-                "Got duration from metadata: {:.2}s (fast path)",
+    let video_info = if VIDEO_EXTENSIONS.contains(&extension.as_str()) {
+        Some(media_import::probe(&media_import::ffmpeg()?, path, cancel)?)
+    } else {
+        None
+    };
+    // Video metadata is probed without decoding the whole recording.
+    let duration_seconds = if let Some(info) = &video_info {
+        info.duration
+    } else {
+        match extract_duration_from_metadata(path) {
+            Ok(duration) => {
+                debug!("Got duration from metadata: {:.2}s (fast path)", duration);
                 duration
-            );
-            duration
-        }
-        Err(e) => {
-            // Fallback to full decode if metadata unavailable
-            warn!(
-                "Metadata extraction failed: {}, falling back to full decode",
-                e
-            );
-            let decoded = decode_audio_file(path)?;
-            decoded.duration_seconds
+            }
+            Err(e) => {
+                // Fallback to full decode if metadata unavailable
+                warn!(
+                    "Metadata extraction failed: {}, falling back to full decode",
+                    e
+                );
+                let decoded = decode_audio_file(path)?;
+                decoded.duration_seconds
+            }
         }
     };
 
@@ -187,6 +221,7 @@ pub fn validate_audio_file(path: &Path) -> Result<AudioFileInfo> {
         duration_seconds,
         size_bytes,
         format: extension.to_uppercase(),
+        has_video: video_info.is_some_and(|info| info.has_video),
     })
 }
 
@@ -199,8 +234,8 @@ fn extract_duration_from_metadata(path: &Path) -> Result<f64> {
     use symphonia::core::probe::Hint;
 
     // Open the file
-    let file = std::fs::File::open(path)
-        .map_err(|e| anyhow!("Failed to open audio file: {}", e))?;
+    let file =
+        std::fs::File::open(path).map_err(|e| anyhow!("Failed to open audio file: {}", e))?;
 
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
 
@@ -252,48 +287,74 @@ fn extract_duration_from_metadata(path: &Path) -> Result<f64> {
 }
 
 /// Start import of an audio file
-pub async fn start_import<R: Runtime>(
+async fn start_import<R: Runtime>(
     app: AppHandle<R>,
     source_path: String,
     title: String,
     language: Option<String>,
     model: Option<String>,
     provider: Option<String>,
+    extract_screenshots: Option<bool>,
+    separate_speakers: Option<bool>,
+    expected_speakers: Option<u32>,
+    generate_report: Option<bool>,
+    summary_language: Option<String>,
+    recordings_folder: PathBuf,
+    _guard: ImportGuard,
 ) -> Result<ImportResult> {
-    // Acquire guard - ensures flag is cleared even on panic/early return
-    let _guard = ImportGuard::acquire().map_err(|e| anyhow!(e))?;
-
-    // Reset cancellation flag
-    IMPORT_CANCELLED.store(false, Ordering::SeqCst);
-
     let use_parakeet = provider.as_deref() == Some("parakeet");
-    let result = run_import(
+    let mut result = run_import(
         app.clone(),
         source_path,
         title,
         language,
         model,
         provider,
+        extract_screenshots.unwrap_or(true),
+        recordings_folder,
+        separate_speakers.unwrap_or(true),
+        expected_speakers,
     )
     .await;
 
     // Unload the engine after the batch job (success, failure, or cancellation)
     super::common::unload_engine_after_batch(use_parakeet).await;
 
+    if let Ok(res) = &mut result {
+        if generate_report.unwrap_or(false)
+            && res.segments_count > 0
+            && !IMPORT_CANCELLED.load(Ordering::SeqCst)
+        {
+            let state = app.state::<AppState>();
+            let started = async {
+                let config = crate::database::repositories::setting::SettingsRepository::get_model_config(state.db_manager.pool()).await.map_err(|e|e.to_string())?.ok_or("Configure a summary model first.")?;
+                let rows: Vec<(String,Option<f64>,Option<String>)> = sqlx::query_as("SELECT transcript,audio_start_time,speaker FROM transcripts WHERE meeting_id = ? ORDER BY audio_start_time")
+                    .bind(&res.meeting_id).fetch_all(state.db_manager.pool()).await.map_err(|e|e.to_string())?;
+                let text = rows.iter().map(|(text,time,speaker)| format!("[{}] {}{}", crate::scientific_report::time(time.unwrap_or(0.0)), speaker.as_ref().map(|s|format!("{s}: ")).unwrap_or_default(),text)).collect::<Vec<_>>().join("\n");
+                crate::summary::api_process_transcript(app.clone(), state, text, config.provider, config.model,
+                    Some(res.meeting_id.clone()),None,None,None,Some(crate::scientific_report::TEMPLATE_ID.into()),summary_language,None).await
+            }.await;
+            res.summary_started = started.is_ok();
+            if started.is_err() {
+                res.summary_error = Some("The recording was imported, but its report could not be started. Open the meeting and generate the report to retry.".into());
+            }
+        }
+    }
+    {
+        let mut status = IMPORT_STATUS.lock().unwrap();
+        status.processing = false;
+        match &result {
+            Ok(res) => status.result = Some(res.clone()),
+            Err(error) => status.error = Some(error.to_string()),
+        };
+    }
+
     // Guard will automatically clear flag on drop
     // No need for manual: IMPORT_IN_PROGRESS.store(false, Ordering::SeqCst);
 
     match &result {
         Ok(res) => {
-            let _ = app.emit(
-                "import-complete",
-                serde_json::json!({
-                    "meeting_id": res.meeting_id,
-                    "title": res.title,
-                    "segments_count": res.segments_count,
-                    "duration_seconds": res.duration_seconds
-                }),
-            );
+            let _ = app.emit("import-complete", res);
         }
         Err(e) => {
             let _ = app.emit(
@@ -316,6 +377,10 @@ async fn run_import<R: Runtime>(
     language: Option<String>,
     model: Option<String>,
     provider: Option<String>,
+    extract_screenshots: bool,
+    base_folder: PathBuf,
+    separate_speakers: bool,
+    expected_speakers: Option<u32>,
 ) -> Result<ImportResult> {
     let source = PathBuf::from(&source_path);
 
@@ -339,45 +404,152 @@ async fn run_import<R: Runtime>(
         return Err(anyhow!("Import cancelled"));
     }
 
-    // Create meeting folder
-    let base_folder = get_default_recordings_folder();
-    let meeting_folder = create_meeting_folder(&base_folder, &title, false)?;
-
-    // Copy audio file to meeting folder
-    emit_progress(&app, "copying", 10, "Copying audio file...");
-
-    let dest_filename = format!(
-        "audio.{}",
-        source
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("mp4")
-    );
-    let dest_path = meeting_folder.join(&dest_filename);
-
+    // Own a unique staging folder. Errors/cancellation remove only this new import,
+    // never an existing meeting that happens to share a title and minute.
+    std::fs::create_dir_all(&base_folder)?;
+    let staging = tempfile::Builder::new()
+        .prefix("import-")
+        .tempdir_in(&base_folder)?;
+    let meeting_folder = staging.path().to_path_buf();
+    let info_path = source.clone();
+    let file_info =
+        tokio::task::spawn_blocking(move || validate_media_file(&info_path, &IMPORT_CANCELLED))
+            .await??;
+    let has_video = file_info.has_video;
+    let needs_audio_extraction =
+        VIDEO_EXTENSIONS.contains(&file_info.format.to_lowercase().as_str());
+    let source_filename = if needs_audio_extraction {
+        format!(
+            "source_{}.{}",
+            if has_video { "video" } else { "audio" },
+            source.extension().and_then(|e| e.to_str()).unwrap_or("mp4")
+        )
+    } else {
+        format!(
+            "audio.{}",
+            source.extension().and_then(|e| e.to_str()).unwrap_or("wav")
+        )
+    };
+    let local_source = meeting_folder.join(&source_filename);
     let src = source.clone();
-    let dst = dest_path.clone();
-    tokio::task::spawn_blocking(move || std::fs::copy(&src, &dst))
-        .await
-        .map_err(|e| anyhow!("Copy task join error: {}", e))?
-        .map_err(|e| anyhow!("Failed to copy audio file: {}", e))?;
-
-    info!("Copied audio to: {}", dest_path.display());
-
-    // Check for cancellation
-    if IMPORT_CANCELLED.load(Ordering::SeqCst) {
-        // Cleanup: remove the meeting folder
-        let _ = std::fs::remove_dir_all(&meeting_folder);
-        return Err(anyhow!("Import cancelled"));
+    let dst = local_source.clone();
+    let app_copy = app.clone();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        use std::io::{Read, Write};
+        let mut input = std::fs::File::open(src)?;
+        let total = input.metadata()?.len().max(1);
+        let mut output = std::fs::File::create(dst)?;
+        let mut buffer = vec![0; 1024 * 1024];
+        let mut copied = 0u64;
+        let mut last = 0;
+        loop {
+            if IMPORT_CANCELLED.load(Ordering::SeqCst) {
+                return Err(anyhow!("Import cancelled"));
+            }
+            let count = input.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            output.write_all(&buffer[..count])?;
+            copied += count as u64;
+            let percent = 5 + (copied * 5 / total) as u32;
+            if percent != last {
+                emit_progress(
+                    &app_copy,
+                    "copying",
+                    percent,
+                    "Copying recording locally...",
+                );
+                last = percent;
+            }
+        }
+        Ok(())
+    })
+    .await??;
+    let dest_filename = if needs_audio_extraction {
+        "audio.wav".to_string()
+    } else {
+        source_filename.clone()
+    };
+    let dest_path = meeting_folder.join(&dest_filename);
+    let mut screenshots_count = 0;
+    if needs_audio_extraction {
+        let ffmpeg = media_import::ffmpeg()?;
+        if has_video && extract_screenshots {
+            emit_progress(
+                &app,
+                "screenshots",
+                10,
+                "Finding settled slide changes in video...",
+            );
+            let scan_source = local_source.clone();
+            let scan_folder = meeting_folder.clone();
+            let scan_ffmpeg = ffmpeg.clone();
+            let scan_app = app.clone();
+            screenshots_count = tokio::task::spawn_blocking(move || {
+                crate::screenshots::video::extract(
+                    &scan_ffmpeg,
+                    &scan_source,
+                    &scan_folder,
+                    file_info.duration_seconds,
+                    &IMPORT_CANCELLED,
+                    |p| {
+                        emit_progress(
+                            &scan_app,
+                            "screenshots",
+                            10 + p / 10,
+                            "Extracting slide-change screenshots...",
+                        )
+                    },
+                )
+            })
+            .await??;
+        }
+        emit_progress(
+            &app,
+            "extracting_audio",
+            20,
+            "Extracting video audio locally...",
+        );
+        let audio_source = local_source.clone();
+        let audio_output = dest_path.clone();
+        tokio::task::spawn_blocking(move || {
+            media_import::extract_audio(&ffmpeg, &audio_source, &audio_output, &IMPORT_CANCELLED)
+        })
+        .await??;
     }
 
-    emit_progress(&app, "decoding", 15, "Decoding audio file...");
+    let voice_turns = if separate_speakers {
+        emit_progress(&app, "speakers", 21, "Separating voices locally...");
+        let voice_source = dest_path.clone();
+        let voice_app = app.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::speakers::analyze(
+                &voice_source,
+                expected_speakers,
+                &IMPORT_CANCELLED,
+                |percent| {
+                    emit_progress(
+                        &voice_app,
+                        "speakers",
+                        21 + percent / 25,
+                        "Separating voices locally...",
+                    )
+                },
+            )
+        })
+        .await??
+    } else {
+        vec![]
+    };
+
+    emit_progress(&app, "decoding", 25, "Decoding audio file...");
 
     // Decode the audio file with progress updates
     let app_for_decode = app.clone();
     let decode_progress = Box::new(move |progress: u32, msg: &str| {
-        // Map decode progress: 15% + (progress * 0.05) to go from 15% to 20%
-        let overall_progress = 15 + ((progress as f32 * 0.05) as u32);
+        // Decode occupies 25-30% of the complete import.
+        let overall_progress = 25 + ((progress as f32 * 0.05) as u32);
         emit_progress(&app_for_decode, "decoding", overall_progress, msg);
     });
 
@@ -394,19 +566,18 @@ async fn run_import<R: Runtime>(
         duration_seconds, decoded.sample_rate, decoded.channels
     );
 
-    emit_progress(&app, "resampling", 20, "Converting audio format...");
+    emit_progress(&app, "resampling", 30, "Converting audio format...");
 
     // Check for cancellation
     if IMPORT_CANCELLED.load(Ordering::SeqCst) {
-        let _ = std::fs::remove_dir_all(&meeting_folder);
         return Err(anyhow!("Import cancelled"));
     }
 
     // Convert to 16kHz mono format with progress updates
     let app_for_resample = app.clone();
     let resample_progress = Box::new(move |progress: u32, msg: &str| {
-        // Map resample progress: 20% + (progress * 0.05) to go from 20% to 25%
-        let overall_progress = 20 + ((progress as f32 * 0.05) as u32);
+        // Resampling occupies 30-35% of the complete import.
+        let overall_progress = 30 + ((progress as f32 * 0.05) as u32);
         emit_progress(&app_for_resample, "resampling", overall_progress, msg);
     });
 
@@ -420,11 +591,10 @@ async fn run_import<R: Runtime>(
         audio_samples.len()
     );
 
-    emit_progress(&app, "vad", 25, "Detecting speech segments...");
+    emit_progress(&app, "vad", 35, "Detecting speech segments...");
 
     // Check for cancellation
     if IMPORT_CANCELLED.load(Ordering::SeqCst) {
-        let _ = std::fs::remove_dir_all(&meeting_folder);
         return Err(anyhow!("Import cancelled"));
     }
 
@@ -436,7 +606,7 @@ async fn run_import<R: Runtime>(
             &audio_samples,
             VAD_REDEMPTION_TIME_MS,
             |vad_progress, segments_found| {
-                let overall_progress = 25 + (vad_progress as f32 * 0.05) as u32;
+                let overall_progress = 35 + (vad_progress as f32 * 0.05) as u32;
                 emit_progress(
                     &app_for_vad,
                     "vad",
@@ -454,18 +624,33 @@ async fn run_import<R: Runtime>(
     .map_err(|e| anyhow!("VAD task panicked: {}", e))?
     .map_err(|e| anyhow!("VAD processing failed: {}", e))?;
 
+    let speech_segments = if voice_turns.is_empty() {
+        speech_segments
+    } else {
+        speech_segments
+            .iter()
+            .flat_map(|segment| crate::speakers::split_speech(segment, &voice_turns))
+            .collect()
+    };
     let total_segments = speech_segments.len();
-    info!("VAD detected {} speech segments (redemption_time={}ms)", total_segments, VAD_REDEMPTION_TIME_MS);
+    info!(
+        "VAD detected {} speech segments (redemption_time={}ms)",
+        total_segments, VAD_REDEMPTION_TIME_MS
+    );
 
     // Diagnostic: log segment duration distribution
     if !speech_segments.is_empty() {
-        let durations_ms: Vec<f64> = speech_segments.iter()
+        let durations_ms: Vec<f64> = speech_segments
+            .iter()
             .map(|s| s.end_timestamp_ms - s.start_timestamp_ms)
             .collect();
         let total_speech_ms: f64 = durations_ms.iter().sum();
         let avg_duration = total_speech_ms / durations_ms.len() as f64;
         let min_duration = durations_ms.iter().cloned().fold(f64::INFINITY, f64::min);
-        let max_duration = durations_ms.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        let max_duration = durations_ms
+            .iter()
+            .cloned()
+            .fold(f64::NEG_INFINITY, f64::max);
         info!(
             "VAD segment stats: avg={:.0}ms, min={:.0}ms, max={:.0}ms, total_speech={:.1}s/{:.1}s ({:.0}%)",
             avg_duration, min_duration, max_duration,
@@ -475,8 +660,14 @@ async fn run_import<R: Runtime>(
         // Log first 10 segments for detailed inspection
         for (i, seg) in speech_segments.iter().take(10).enumerate() {
             let dur = seg.end_timestamp_ms - seg.start_timestamp_ms;
-            debug!("  Segment {}: {:.0}ms-{:.0}ms ({:.0}ms, {} samples)",
-                i, seg.start_timestamp_ms, seg.end_timestamp_ms, dur, seg.samples.len());
+            debug!(
+                "  Segment {}: {:.0}ms-{:.0}ms ({:.0}ms, {} samples)",
+                i,
+                seg.start_timestamp_ms,
+                seg.end_timestamp_ms,
+                dur,
+                seg.samples.len()
+            );
         }
         if total_segments > 10 {
             debug!("  ... and {} more segments", total_segments - 10);
@@ -493,7 +684,8 @@ async fn run_import<R: Runtime>(
                 warning: "No speech detected in audio file".to_string(),
                 details: Some(
                     "The file was imported successfully, but VAD did not detect any speech. \
-                     The meeting was created but contains no transcripts.".to_string()
+                     The meeting was created but contains no transcripts."
+                        .to_string(),
                 ),
             },
         );
@@ -502,11 +694,10 @@ async fn run_import<R: Runtime>(
 
     // Check for cancellation
     if IMPORT_CANCELLED.load(Ordering::SeqCst) {
-        let _ = std::fs::remove_dir_all(&meeting_folder);
         return Err(anyhow!("Import cancelled"));
     }
 
-    emit_progress(&app, "transcribing", 30, "Loading transcription engine...");
+    emit_progress(&app, "transcribing", 40, "Loading transcription engine...");
 
     // Initialize the appropriate engine
     let whisper_engine = if !use_parakeet && total_segments > 0 {
@@ -543,7 +734,10 @@ async fn run_import<R: Runtime>(
     }
 
     let processable_count = processable_segments.len();
-    info!("Processing {} segments (after splitting)", processable_count);
+    info!(
+        "Processing {} segments (after splitting)",
+        processable_count
+    );
 
     // Process each speech segment
     let mut all_transcripts: Vec<(String, f64, f64)> = Vec::new();
@@ -551,11 +745,10 @@ async fn run_import<R: Runtime>(
 
     for (i, segment) in processable_segments.iter().enumerate() {
         if IMPORT_CANCELLED.load(Ordering::SeqCst) {
-            let _ = std::fs::remove_dir_all(&meeting_folder);
             return Err(anyhow!("Import cancelled"));
         }
 
-        let progress = 30 + ((i as f32 / processable_count.max(1) as f32) * 50.0) as u32;
+        let progress = 40 + ((i as f32 / processable_count.max(1) as f32) * 40.0) as u32;
         let segment_duration_sec = (segment.end_timestamp_ms - segment.start_timestamp_ms) / 1000.0;
         emit_progress(
             &app,
@@ -600,13 +793,29 @@ async fn run_import<R: Runtime>(
         if !trimmed.is_empty() {
             debug!(
                 "Segment {}/{}: {:.1}s, conf={:.2}, text='{}'",
-                i + 1, processable_count, segment_duration_sec, conf,
-                if trimmed.len() > 80 { let mut end = 80; while !trimmed.is_char_boundary(end) { end -= 1; } &trimmed[..end] } else { trimmed }
+                i + 1,
+                processable_count,
+                segment_duration_sec,
+                conf,
+                if trimmed.len() > 80 {
+                    let mut end = 80;
+                    while !trimmed.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    &trimmed[..end]
+                } else {
+                    trimmed
+                }
             );
             all_transcripts.push((text, segment.start_timestamp_ms, segment.end_timestamp_ms));
             total_confidence += conf;
         } else {
-            debug!("Segment {}/{}: {:.1}s — empty transcription", i + 1, processable_count, segment_duration_sec);
+            debug!(
+                "Segment {}/{}: {:.1}s — empty transcription",
+                i + 1,
+                processable_count,
+                segment_duration_sec
+            );
         }
     }
 
@@ -624,7 +833,6 @@ async fn run_import<R: Runtime>(
 
     // Check for cancellation
     if IMPORT_CANCELLED.load(Ordering::SeqCst) {
-        let _ = std::fs::remove_dir_all(&meeting_folder);
         return Err(anyhow!("Import cancelled"));
     }
 
@@ -643,8 +851,12 @@ async fn run_import<R: Runtime>(
         &title,
         &segments,
         meeting_folder.to_string_lossy().to_string(),
+        &voice_turns,
     )
     .await?;
+
+    // Database commit succeeded: retain the imported files.
+    let _saved_folder = staging.keep();
 
     // Write transcripts.json and metadata.json to the meeting folder
     emit_progress(&app, "saving", 90, "Writing transcript files...");
@@ -659,11 +871,25 @@ async fn run_import<R: Runtime>(
         &title,
         duration_seconds,
         &dest_filename,
-        "import",
+        if has_video { "video_import" } else { "import" },
     ) {
         warn!("Failed to write metadata.json: {}", e);
     }
 
+    if needs_audio_extraction {
+        let path = meeting_folder.join("metadata.json");
+        if let Ok(bytes) = std::fs::read(&path) {
+            if let Ok(mut metadata) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                metadata[if has_video {
+                    "source_video"
+                } else {
+                    "source_audio"
+                }] = serde_json::json!(source_filename);
+                metadata["screenshots_count"] = serde_json::json!(screenshots_count);
+                let _ = std::fs::write(path, serde_json::to_vec_pretty(&metadata)?);
+            }
+        }
+    }
     emit_progress(&app, "complete", 100, "Import complete");
 
     Ok(ImportResult {
@@ -671,11 +897,19 @@ async fn run_import<R: Runtime>(
         title,
         segments_count: segments.len(),
         duration_seconds,
+        screenshots_count,
+        summary_started: false,
+        summary_error: None,
     })
 }
 
 /// Emit progress event
 fn emit_progress<R: Runtime>(app: &AppHandle<R>, stage: &str, progress: u32, message: &str) {
+    IMPORT_STATUS.lock().unwrap().progress = Some(ImportProgress {
+        stage: stage.into(),
+        progress_percentage: progress,
+        message: message.into(),
+    });
     let _ = app.emit(
         "import-progress",
         ImportProgress {
@@ -686,19 +920,22 @@ fn emit_progress<R: Runtime>(app: &AppHandle<R>, stage: &str, progress: u32, mes
     );
 }
 
-
 /// Create a new meeting with transcripts in the database
 async fn create_meeting_with_transcripts(
     pool: &sqlx::SqlitePool,
     title: &str,
     segments: &[TranscriptSegment],
     folder_path: String,
+    turns: &[crate::speakers::Turn],
 ) -> Result<String> {
     let meeting_id = format!("meeting-{}", Uuid::new_v4());
     let now = chrono::Utc::now();
 
     // Start transaction
-    let mut conn = pool.acquire().await.map_err(|e| anyhow!("DB error: {}", e))?;
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|e| anyhow!("DB error: {}", e))?;
     let mut tx = sqlx::Connection::begin(&mut *conn)
         .await
         .map_err(|e| anyhow!("Failed to start transaction: {}", e))?;
@@ -720,8 +957,8 @@ async fn create_meeting_with_transcripts(
     // Insert transcripts
     for segment in segments {
         sqlx::query(
-            "INSERT INTO transcripts (id, meeting_id, transcript, timestamp, audio_start_time, audio_end_time, duration)
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO transcripts (id, meeting_id, transcript, timestamp, audio_start_time, audio_end_time, duration, speaker)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&segment.id)
         .bind(&meeting_id)
@@ -730,6 +967,7 @@ async fn create_meeting_with_transcripts(
         .bind(segment.audio_start_time)
         .bind(segment.audio_end_time)
         .bind(segment.duration)
+        .bind(segment.audio_start_time.zip(segment.audio_end_time).and_then(|(s,e)| crate::speakers::label_for(s,e,turns)))
         .execute(&mut *tx)
         .await
         .map_err(|e| anyhow!("Failed to insert transcript: {}", e))?;
@@ -841,17 +1079,19 @@ async fn get_or_init_parakeet<R: Runtime>(
 }
 
 /// Get the configured model from database
-async fn get_configured_model<R: Runtime>(app: &AppHandle<R>, provider_type: &str) -> Result<String> {
+async fn get_configured_model<R: Runtime>(
+    app: &AppHandle<R>,
+    provider_type: &str,
+) -> Result<String> {
     let app_state = app
         .try_state::<AppState>()
         .ok_or_else(|| anyhow!("App state not available"))?;
 
-    let result: Option<(String, String)> = sqlx::query_as(
-        "SELECT provider, model FROM transcript_settings WHERE id = '1'",
-    )
-    .fetch_optional(app_state.db_manager.pool())
-    .await
-    .map_err(|e| anyhow!("Failed to query config: {}", e))?;
+    let result: Option<(String, String)> =
+        sqlx::query_as("SELECT provider, model FROM transcript_settings WHERE id = '1'")
+            .fetch_optional(app_state.db_manager.pool())
+            .await
+            .map_err(|e| anyhow!("Failed to query config: {}", e))?;
 
     match result {
         Some((provider, model)) => {
@@ -927,7 +1167,7 @@ pub async fn select_and_validate_audio_command<R: Runtime>(
         app_clone
             .dialog()
             .file()
-            .add_filter("Audio Files", &AUDIO_EXTENSIONS.iter().map(|s| *s).collect::<Vec<_>>())
+            .add_filter("Audio and Video Recordings", IMPORT_EXTENSIONS)
             .blocking_pick_file()
     })
     .await
@@ -938,7 +1178,10 @@ pub async fn select_and_validate_audio_command<R: Runtime>(
             let path_str = path.to_string();
             info!("User selected: {}", path_str);
 
-            match validate_audio_file(Path::new(&path_str)) {
+            match tokio::task::spawn_blocking(move || validate_audio_file(Path::new(&path_str)))
+                .await
+                .map_err(|_| "Media validation failed.")?
+            {
                 Ok(info) => Ok(Some(info)),
                 Err(e) => {
                     error!("Validation failed: {}", e);
@@ -957,7 +1200,10 @@ pub async fn select_and_validate_audio_command<R: Runtime>(
 #[tauri::command]
 pub async fn validate_audio_file_command(path: String) -> Result<AudioFileInfo, String> {
     info!("Validating audio file: {}", path);
-    validate_audio_file(Path::new(&path)).map_err(|e| e.to_string())
+    tokio::task::spawn_blocking(move || validate_audio_file(Path::new(&path)))
+        .await
+        .map_err(|_| "Media validation failed.".to_string())?
+        .map_err(|e| e.to_string())
 }
 
 /// Start importing an audio file (Beta gated using configContext.betaFeatures)
@@ -969,15 +1215,41 @@ pub async fn start_import_audio_command<R: Runtime>(
     language: Option<String>,
     model: Option<String>,
     provider: Option<String>,
+    extract_screenshots: Option<bool>,
+    separate_speakers: Option<bool>,
+    expected_speakers: Option<u32>,
+    generate_report: Option<bool>,
+    summary_language: Option<String>,
 ) -> Result<ImportStarted, String> {
-    // Check if import is already in progress (guard will be acquired in start_import)
-    if IMPORT_IN_PROGRESS.load(Ordering::SeqCst) {
-        return Err("Import already in progress".to_string());
+    let _lifecycle_guard = super::common::acquire_engine_lifecycle_lock().await;
+    if super::recording_commands::is_recording().await {
+        return Err("Stop and save your current recording before importing a file.".into());
     }
+    let guard = ImportGuard::acquire()?;
+    IMPORT_CANCELLED.store(false, Ordering::SeqCst);
+    *IMPORT_STATUS.lock().unwrap() = ImportSnapshot {
+        processing: true,
+        ..ImportSnapshot::default()
+    };
 
     // Spawn import in background
     tauri::async_runtime::spawn(async move {
-        let result = start_import(app, source_path, title, language, model, provider).await;
+        let result = start_import(
+            app,
+            source_path,
+            title,
+            language,
+            model,
+            provider,
+            extract_screenshots,
+            separate_speakers,
+            expected_speakers,
+            generate_report,
+            summary_language,
+            get_default_recordings_folder(),
+            guard,
+        )
+        .await;
 
         if let Err(e) = result {
             error!("Import failed: {}", e);
@@ -1007,7 +1279,218 @@ pub async fn is_import_in_progress_command() -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::constants::AUDIO_EXTENSIONS;
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires synthetic MP4, installed local Parakeet and Windows OCR"]
+    async fn synthetic_video_import_end_to_end() {
+        let source = std::env::var("MEETILY_TEST_VIDEO").unwrap();
+        let models = PathBuf::from(std::env::var("MEETILY_TEST_MODELS").unwrap());
+        let runtime = std::env::var("MEETILY_TEST_ORT").unwrap();
+        ort::init_from(runtime)
+            .with_telemetry(false)
+            .commit()
+            .unwrap();
+        let engine = Arc::new(ParakeetEngine::new_with_models_dir(Some(models)).unwrap());
+        engine.discover_models().await.unwrap();
+        *crate::parakeet_engine::commands::PARAKEET_ENGINE
+            .lock()
+            .unwrap() = Some(engine.clone());
+        let root = tempfile::tempdir().unwrap();
+        let database = root
+            .path()
+            .join("synthetic.sqlite")
+            .to_string_lossy()
+            .to_string();
+        let manager =
+            crate::database::manager::DatabaseManager::new(&database, "missing-synthetic-db")
+                .await
+                .unwrap();
+        let pool = manager.pool().clone();
+        let app = tauri::test::mock_builder()
+            .manage(AppState {
+                db_manager: manager,
+            })
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let import_guard = ImportGuard::acquire().unwrap();
+        assert!(
+            super::super::recording_commands::start_recording_with_meeting_name(
+                app.handle().clone(),
+                None
+            )
+            .await
+            .unwrap_err()
+            .contains("import")
+        );
+        drop(import_guard);
+        IMPORT_CANCELLED.store(false, Ordering::SeqCst);
+        let recordings = root.path().join("recordings");
+        let result = run_import(
+            app.handle().clone(),
+            source,
+            "Synthetic video import".into(),
+            None,
+            Some(DEFAULT_PARAKEET_MODEL.into()),
+            Some("parakeet".into()),
+            true,
+            recordings.clone(),
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.screenshots_count, 2);
+        assert!(result.segments_count > 0);
+        assert!((result.duration_seconds - 24.0).abs() < 0.3);
+        let transcript: Vec<(String,)> =
+            sqlx::query_as("SELECT transcript FROM transcripts WHERE meeting_id = ?")
+                .bind(&result.meeting_id)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        let text = transcript
+            .iter()
+            .map(|row| row.0.to_lowercase())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            text.contains("cohort"),
+            "Synthetic speech should be transcribed"
+        );
+        let evidence = crate::screenshots::evidence::prepare(
+            &pool,
+            &result.meeting_id,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(evidence.crops.len(), 2);
+        assert!(evidence.crops[0].text.to_lowercase().contains("cohort"));
+        assert!(evidence.crops[0].text.contains("42"));
+        if std::env::var("MEETILY_TEST_SUMMARIZE").as_deref() == Ok("1") {
+            let config = serde_json::json!({"endpoint":"https://gateway.api.tamu.ai/v1","apiKey":std::env::var("TAMUS_AI_GATEWAY_API_KEY").unwrap(),"model":"ornith-ai/Ornith-1.5-397B","maxTokens":16384,"temperature":0.3});
+            sqlx::query("INSERT OR REPLACE INTO settings(id,provider,model,whisperModel,customOpenAIConfig) VALUES(1,'custom-openai','ornith-ai/Ornith-1.5-397B','base',?)")
+                .bind(config.to_string()).execute(&pool).await.unwrap();
+            let background = start_import(
+                app.handle().clone(),
+                std::env::var("MEETILY_TEST_VIDEO").unwrap(),
+                "Background synthetic import".into(),
+                None,
+                Some(DEFAULT_PARAKEET_MODEL.into()),
+                Some("parakeet".into()),
+                Some(true),
+                Some(true),
+                Some(1),
+                Some(true),
+                Some("en".into()),
+                recordings.clone(),
+                ImportGuard::acquire().unwrap(),
+            )
+            .await
+            .unwrap();
+            assert!(
+                background.summary_started,
+                "Native import must schedule the report without a meeting page"
+            );
+            assert!(!get_import_status().processing);
+            assert_eq!(
+                get_import_status().result.unwrap().meeting_id,
+                background.meeting_id
+            );
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(150);
+            loop {
+                let row: (String, Option<String>) = sqlx::query_as(
+                    "SELECT status,result FROM summary_processes WHERE meeting_id = ?",
+                )
+                .bind(&background.meeting_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                if row.0 == "completed" {
+                    let saved = row.1.unwrap();
+                    assert!(saved.contains("Executive Summary"));
+                    assert!(saved.contains("42"));
+                    assert!(saved.contains("meetily-crop://local/"));
+                    break;
+                }
+                assert!(
+                    !["failed", "error", "cancelled"].contains(&row.0.as_str()),
+                    "Synthetic background summary failed"
+                );
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "Synthetic background summary timed out"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+        }
+        // Audio-only video containers still convert through FFmpeg and skip screenshots.
+        let audio_only = root.path().join("audio-only.mov");
+        let ffmpeg = media_import::ffmpeg().unwrap();
+        let mut remux = media_import::Process(
+            media_import::command(&ffmpeg)
+                .args(["-loglevel", "error", "-i"])
+                .arg(std::env::var("MEETILY_TEST_VIDEO").unwrap())
+                .args(["-map", "0:a:0", "-c:a", "copy", "-y"])
+                .arg(&audio_only)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        assert!(remux.wait(&IMPORT_CANCELLED, None).unwrap().success());
+        let audio_result = run_import(
+            app.handle().clone(),
+            audio_only.to_string_lossy().into(),
+            "Synthetic audio-only container".into(),
+            None,
+            Some(DEFAULT_PARAKEET_MODEL.into()),
+            Some("parakeet".into()),
+            true,
+            recordings.clone(),
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(audio_result.screenshots_count, 0);
+        assert!(audio_result.segments_count > 0);
+        // Invalid video must leave no orphan folder and no database meeting.
+        let broken = root.path().join("broken.mp4");
+        std::fs::write(&broken, b"invalid video").unwrap();
+        let before = std::fs::read_dir(&recordings).unwrap().count();
+        assert!(run_import(
+            app.handle().clone(),
+            broken.to_string_lossy().into(),
+            "Broken import".into(),
+            None,
+            None,
+            Some("parakeet".into()),
+            true,
+            recordings.clone(),
+            false,
+            None
+        )
+        .await
+        .is_err());
+        assert_eq!(std::fs::read_dir(&recordings).unwrap().count(), before);
+        let meetings: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM meetings")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            meetings.0,
+            2 + i64::from(std::env::var("MEETILY_TEST_SUMMARIZE").as_deref() == Ok("1"))
+        );
+        engine.unload_model().await;
+        *crate::parakeet_engine::commands::PARAKEET_ENGINE
+            .lock()
+            .unwrap() = None;
+        drop(app);
+        pool.close().await;
+    }
 
     #[test]
     fn test_audio_extensions() {
@@ -1058,7 +1541,11 @@ mod tests {
             // Should succeed and return a reasonable duration
             assert!(result.is_ok());
             let duration = result.unwrap();
-            assert!(duration > 0.0 && duration < 60.0, "Duration {} seems unreasonable", duration);
+            assert!(
+                duration > 0.0 && duration < 60.0,
+                "Duration {} seems unreasonable",
+                duration
+            );
         }
     }
 
@@ -1104,7 +1591,10 @@ mod tests {
 
         let result = validate_audio_file(&temp_file);
         assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("Unsupported format"));
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("Unsupported format"));
 
         // Cleanup
         let _ = std::fs::remove_file(temp_file);
@@ -1140,7 +1630,11 @@ mod tests {
         };
 
         let result = split_segment_at_silence(&segment, 25 * 16000);
-        assert!(result.len() >= 2, "Should split into at least 2 segments, got {}", result.len());
+        assert!(
+            result.len() >= 2,
+            "Should split into at least 2 segments, got {}",
+            result.len()
+        );
 
         // All sub-segments should have samples
         for (i, seg) in result.iter().enumerate() {
@@ -1148,7 +1642,9 @@ mod tests {
             assert!(
                 seg.start_timestamp_ms < seg.end_timestamp_ms,
                 "Segment {} has invalid timestamps: {} >= {}",
-                i, seg.start_timestamp_ms, seg.end_timestamp_ms
+                i,
+                seg.start_timestamp_ms,
+                seg.end_timestamp_ms
             );
         }
     }
@@ -1168,7 +1664,10 @@ mod tests {
 
         // Total samples should exceed input due to overlap
         let total_samples: usize = result.iter().map(|s| s.samples.len()).sum();
-        assert!(total_samples >= 60 * 16000, "Overlap should not lose samples");
+        assert!(
+            total_samples >= 60 * 16000,
+            "Overlap should not lose samples"
+        );
     }
 
     #[test]
@@ -1194,7 +1693,11 @@ mod tests {
         ];
 
         let result = write_transcripts_json(dir.path(), &segments);
-        assert!(result.is_ok(), "write_transcripts_json failed: {:?}", result);
+        assert!(
+            result.is_ok(),
+            "write_transcripts_json failed: {:?}",
+            result
+        );
 
         // Verify file exists and is valid JSON
         let path = dir.path().join("transcripts.json");
@@ -1254,8 +1757,8 @@ mod tests {
 
         // Step 1: Decode
         println!("Decoding {}...", audio_path);
-        let decoded = crate::audio::decoder::decode_audio_file(path)
-            .expect("Failed to decode audio file");
+        let decoded =
+            crate::audio::decoder::decode_audio_file(path).expect("Failed to decode audio file");
         println!(
             "Decoded: {:.2}s, {}Hz, {} channels, {} samples",
             decoded.duration_seconds,
@@ -1267,7 +1770,11 @@ mod tests {
         // Step 2: Resample to 16kHz mono
         println!("Resampling to 16kHz mono...");
         let samples = decoded.to_whisper_format();
-        println!("Resampled: {} samples ({:.2}s at 16kHz)", samples.len(), samples.len() as f64 / 16000.0);
+        println!(
+            "Resampled: {} samples ({:.2}s at 16kHz)",
+            samples.len(),
+            samples.len() as f64 / 16000.0
+        );
 
         // Step 3: Run VAD with both redemption times and compare
         for redemption_ms in [400u32, 2000] {
@@ -1281,13 +1788,15 @@ mod tests {
                     }
                     true
                 },
-            ).expect("VAD failed");
+            )
+            .expect("VAD failed");
 
             let total_segments = segments.len();
             println!("Found {} segments", total_segments);
 
             if !segments.is_empty() {
-                let durations: Vec<f64> = segments.iter()
+                let durations: Vec<f64> = segments
+                    .iter()
                     .map(|s| s.end_timestamp_ms - s.start_timestamp_ms)
                     .collect();
                 let total_speech: f64 = durations.iter().sum();

@@ -89,6 +89,8 @@ pub struct ChatResponse {
 #[derive(Deserialize, Debug)]
 pub struct Choice {
     pub message: MessageContent,
+    #[serde(default)]
+    pub finish_reason: Option<String>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -149,6 +151,9 @@ pub(crate) struct LlmCompletion {
 
 impl ChatResponse {
     fn completion(&self) -> Result<LlmCompletion, String> {
+        if self.choices.first().and_then(|choice| choice.finish_reason.as_deref()) == Some("length") {
+            return Err("The model response was truncated. Increase the provider's maximum output tokens and regenerate; incomplete minutes were not accepted.".into());
+        }
         let message = &self
             .choices
             .first()
@@ -166,6 +171,17 @@ impl ChatResponse {
                 .flatten()
                 .any(|reasoning| !reasoning.trim().is_empty()),
         })
+    }
+}
+
+#[cfg(test)]
+mod truncation_tests {
+    #[test]
+    fn rejects_truncated_minutes() {
+        let response: super::ChatResponse = serde_json::from_value(serde_json::json!({
+            "choices": [{"message": {"content": "Incomplete action table"}, "finish_reason": "length"}]
+        })).unwrap();
+        assert!(response.completion().unwrap_err().contains("truncated"));
     }
 }
 

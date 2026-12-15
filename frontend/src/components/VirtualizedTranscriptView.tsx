@@ -34,6 +34,8 @@ export interface VirtualizedTranscriptViewProps {
     totalCount?: number;
     loadedCount?: number;
     onLoadMore?: () => void;
+    /** Explicit navigation from a timestamped meeting attachment. */
+    jumpRequest?: { timestamp: number; nonce: number } | null;
 }
 
 // Threshold for enabling virtualization (below this, use simple rendering)
@@ -69,6 +71,7 @@ const TranscriptSegment = memo(function TranscriptSegment({
     timestamp,
     text,
     confidence,
+    speaker,
     isStreaming,
     showConfidence,
 }: {
@@ -76,6 +79,7 @@ const TranscriptSegment = memo(function TranscriptSegment({
     timestamp: number;
     text: string;
     confidence?: number;
+    speaker?: string | null;
     isStreaming: boolean;
     showConfidence: boolean;
 }) {
@@ -97,6 +101,7 @@ const TranscriptSegment = memo(function TranscriptSegment({
                     </TooltipContent>
                 </Tooltip>
                 <div className="flex-1">
+                    {speaker && <p className="text-xs font-semibold text-blue-700 mb-1">{speaker}</p>}
                     {isStreaming ? (
                         <div className="bg-gray-100 border border-gray-200 rounded-lg px-3 py-2">
                             <p className="text-base text-gray-800 leading-relaxed">{displayText}</p>
@@ -124,6 +129,7 @@ export const VirtualizedTranscriptView: React.FC<VirtualizedTranscriptViewProps>
     totalCount = 0,
     loadedCount = 0,
     onLoadMore,
+    jumpRequest,
 }) => {
     // Create scroll ref first - shared between virtualizer and auto-scroll hook
     const scrollRef = useRef<HTMLDivElement>(null);
@@ -223,6 +229,23 @@ export const VirtualizedTranscriptView: React.FC<VirtualizedTranscriptViewProps>
     // Use simple rendering for small lists, virtualization for large lists
     const useVirtualization = segments.length >= VIRTUALIZATION_THRESHOLD;
 
+    useEffect(() => {
+        if (!jumpRequest || segments.length === 0) return;
+        const last = segments[segments.length - 1];
+        if (jumpRequest.timestamp > (last.endTime ?? last.timestamp) && hasMore) {
+            if (!isLoadingMore) onLoadMore?.();
+            return;
+        }
+        let index = segments.findIndex(s => s.timestamp >= jumpRequest.timestamp);
+        if (index === -1) index = segments.length - 1;
+        else if (index > 0 && segments[index].timestamp > jumpRequest.timestamp) index--;
+        if (useVirtualization) virtualizer.scrollToIndex(index, { align: 'center' });
+        else {
+            const element = scrollRef.current?.querySelector(`[id="segment-${CSS.escape(segments[index].id)}"]`);
+            element?.scrollIntoView({ block: 'center' });
+        }
+    }, [jumpRequest, segments, hasMore, isLoadingMore, onLoadMore, useVirtualization, virtualizer]);
+
     return (
         <div ref={scrollRef} className="flex flex-col h-full overflow-y-auto px-4 py-2">
             {/* Recording Status Bar - Sticky at top, always visible when recording */}
@@ -294,6 +317,7 @@ export const VirtualizedTranscriptView: React.FC<VirtualizedTranscriptViewProps>
                                         timestamp={segment.timestamp}
                                         text={getDisplayText(segment)}
                                         confidence={segment.confidence}
+                                        speaker={segment.speaker}
                                         isStreaming={isStreaming}
                                         showConfidence={showConfidence}
                                     />
@@ -350,6 +374,7 @@ export const VirtualizedTranscriptView: React.FC<VirtualizedTranscriptViewProps>
                                         timestamp={segment.timestamp}
                                         text={getDisplayText(segment)}
                                         confidence={segment.confidence}
+                                        speaker={segment.speaker}
                                         isStreaming={isStreaming}
                                         showConfidence={showConfidence}
                                     />

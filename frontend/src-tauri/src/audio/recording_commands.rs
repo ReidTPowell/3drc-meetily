@@ -439,6 +439,9 @@ pub async fn start_recording_with_meeting_name<R: Runtime>(
     #[cfg(target_os = "linux")]
     let start_generation = START_GENERATION.load(Ordering::SeqCst);
     let engine_lifecycle_guard = super::common::acquire_engine_lifecycle_lock().await;
+    if super::import::is_import_in_progress() {
+        return Err("Wait for the current import to finish or cancel it before recording.".into());
+    }
     #[cfg(target_os = "linux")]
     if START_GENERATION.load(Ordering::SeqCst) != start_generation { return Err("Recording startup cancelled".into()); }
 
@@ -570,6 +573,8 @@ pub async fn start_recording_with_meeting_name<R: Runtime>(
     let device_event_receiver = manager.take_device_event_receiver();
     let session = manager.get_state().clone();
 
+    crate::screenshots::start(app.clone(), manager.get_meeting_folder(), session.clone());
+
     // Store the manager globally to keep it alive
     {
         let mut global_manager = RECORDING_MANAGER.lock().unwrap();
@@ -667,6 +672,9 @@ pub async fn start_recording_with_devices_and_meeting<R: Runtime>(
     #[cfg(target_os = "linux")]
     let start_generation = START_GENERATION.load(Ordering::SeqCst);
     let engine_lifecycle_guard = super::common::acquire_engine_lifecycle_lock().await;
+    if super::import::is_import_in_progress() {
+        return Err("Wait for the current import to finish or cancel it before recording.".into());
+    }
     #[cfg(target_os = "linux")]
     if START_GENERATION.load(Ordering::SeqCst) != start_generation { return Err("Recording startup cancelled".into()); }
 
@@ -784,6 +792,8 @@ pub async fn start_recording_with_devices_and_meeting<R: Runtime>(
     let device_event_receiver = manager.take_device_event_receiver();
     let session = manager.get_state().clone();
 
+    crate::screenshots::start(app.clone(), manager.get_meeting_folder(), session.clone());
+
     // Store the manager globally to keep it alive
     {
         let mut global_manager = RECORDING_MANAGER.lock().unwrap();
@@ -792,7 +802,7 @@ pub async fn start_recording_with_devices_and_meeting<R: Runtime>(
 
     // Spawn background device event processor (mic-disconnect fallback).
     if let Some(receiver) = device_event_receiver {
-        spawn_device_event_processor(app.clone(), receiver, session, (mic_device_name.is_none(), system_device_name.is_none()));
+        spawn_device_event_processor(app.clone(), receiver, session.clone(), (mic_device_name.is_none(), system_device_name.is_none()));
     }
 
     // Flip recording live + reset per-session flags (speech-detected latch,
@@ -897,6 +907,10 @@ async fn stop_recording_for_session<R: Runtime>(
         }
     };
 
+    // Cancel screenshots immediately; do not wait for an in-flight frame before
+    // stopping audio. We join the image worker after the audio stop below.
+    crate::screenshots::cancel();
+
     // Emit shutdown progress to frontend
     let _ = app.emit(
         "recording-shutdown-progress",
@@ -920,6 +934,10 @@ async fn stop_recording_for_session<R: Runtime>(
     };
 
     let (stop_result, manager_for_cleanup) = stop_result;
+
+    // Finish screenshot writes before the frontend saves/navigates, including
+    // the audio-stop error path. This await cannot delay stopping audio streams.
+    crate::screenshots::stop().await;
 
     match stop_result {
         Ok(_) => {

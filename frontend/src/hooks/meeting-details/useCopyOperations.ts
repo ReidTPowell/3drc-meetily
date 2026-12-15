@@ -87,7 +87,7 @@ export function useCopyOperations({
     const header = `# Transcript of the Meeting: ${meeting.id} - ${meetingTitle ?? meeting.title}\n\n`;
     const date = `## Date: ${new Date(meeting.created_at).toLocaleDateString()}\n\n`;
     const fullTranscript = allTranscripts
-      .map(t => `${formatTime(t.audio_start_time, t.timestamp)} ${t.text}  `)
+      .map(t => `${formatTime(t.audio_start_time, t.timestamp)} ${t.speaker ? t.speaker + ": " : ""}${t.text}  `)
       .join('\n');
 
     await navigator.clipboard.writeText(header + date + fullTranscript);
@@ -178,7 +178,18 @@ export function useCopyOperations({
       })}\n\n---\n\n`;
 
       const fullMarkdown = header + metadata + summaryMarkdown;
-      await navigator.clipboard.writeText(fullMarkdown);
+      let copiedRichText = false;
+      if (blockNoteSummaryRef.current?.getHTML && typeof ClipboardItem !== 'undefined' && navigator.clipboard.write) {
+        try {
+          const html = await blockNoteSummaryRef.current.getHTML();
+          await navigator.clipboard.write([new ClipboardItem({
+            'text/html': new Blob([html], { type: 'text/html' }),
+            'text/plain': new Blob([fullMarkdown], { type: 'text/plain' }),
+          })]);
+          copiedRichText = true;
+        } catch { /* Plain text remains available when rich clipboard is unsupported. */ }
+      }
+      if (!copiedRichText) await navigator.clipboard.writeText(fullMarkdown);
 
       console.log('✅ Successfully copied to clipboard!');
       toast.success("Summary copied to clipboard");

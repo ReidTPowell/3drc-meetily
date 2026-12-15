@@ -68,14 +68,14 @@ function MeetingDetailsContent() {
     if (hasCheckedAutoGen) return; // Only check once
 
     // Only auto-generate if navigated from recording
-    if (source !== 'recording') {
+    if (source !== 'recording' && source !== 'import-summary') {
       console.log('Not from recording navigation, skipping auto-generation');
       setHasCheckedAutoGen(true);
       return;
     }
 
     // Respect user's auto-summary toggle preference
-    if (!isAutoSummary) {
+    if (source === 'recording' && !isAutoSummary) {
       console.log('Auto-summary is disabled in settings');
       setHasCheckedAutoGen(true);
       return;

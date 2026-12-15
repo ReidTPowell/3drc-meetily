@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { RecordingControls } from '@/components/RecordingControls';
+import { ScreenshotCaptureControls } from '@/components/ScreenshotCaptureControls';
 import { useSidebar } from '@/components/Sidebar/SidebarProvider';
 import { usePermissionCheck } from '@/hooks/usePermissionCheck';
 import { useRecordingState, RecordingStatus } from '@/contexts/RecordingStateContext';
@@ -224,7 +225,12 @@ export default function Home() {
                   marginLeft: sidebarCollapsed ? '4rem' : '16rem'
                 }}
               >
-                <div className="w-2/3 max-w-[750px] flex justify-center">
+                <div className="w-2/3 max-w-[750px] flex flex-col items-center gap-2">
+                  <ScreenshotCaptureControls
+                    locked={recordingState.isRecording || recordingState.isStartingRecording || isStopping || isProcessingStop}
+                    recording={recordingState.isRecording}
+                    paused={recordingState.isPaused}
+                  />
                   <div className="bg-white rounded-full shadow-lg flex items-center">
                     <RecordingControls
                       isRecording={recordingState.isRecording}

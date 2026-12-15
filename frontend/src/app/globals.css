@@ -2,6 +2,39 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Keep legacy fixed-color surfaces consistent with the semantic theme tokens. */
+@layer utilities {
+  .dark .bg-white { background-color: hsl(var(--card)); }
+  .dark .bg-gray-50, .dark .bg-slate-50 { background-color: #121821; }
+  .dark .bg-gray-100, .dark .bg-gray-200, .dark .bg-slate-100 { background-color: #232c38; }
+  .dark .bg-gray-300 { background-color: #354151; }
+  .dark .text-black, .dark .text-gray-900, .dark .text-gray-800, .dark .text-slate-900 { color: #f1f5f9; }
+  .dark .text-gray-700, .dark .text-gray-600, .dark .text-slate-700 { color: #cbd5e1; }
+  .dark .text-gray-500, .dark .text-gray-400 { color: #94a3b8; }
+  .dark .border-gray-100, .dark .border-gray-200, .dark .border-gray-300 { border-color: #354151; }
+  .dark .divide-gray-200 > :not([hidden]) ~ :not([hidden]) { border-color: #354151; }
+  .dark .hover\:bg-gray-50:hover, .dark .hover\:bg-gray-100:hover,
+  .dark .hover\:bg-gray-200:hover, .dark .hover\:bg-gray-300:hover { background-color: #303c4c; }
+  .dark .bg-blue-50, .dark .bg-blue-100 { background-color: #172c49; }
+  .dark .bg-blue-200, .dark .hover\:bg-blue-100:hover, .dark .hover\:bg-blue-200:hover { background-color: #213e62; }
+  .dark .text-blue-700, .dark .text-blue-800, .dark .text-blue-900 { color: #93c5fd; }
+  .dark .bg-red-50, .dark .bg-red-100 { background-color: #3c2028; }
+  .dark .text-red-700, .dark .text-red-800, .dark .text-red-900 { color: #fda4af; }
+  .dark .bg-amber-50, .dark .bg-yellow-50, .dark .bg-yellow-100 { background-color: #372d1c; }
+  .dark .text-amber-900, .dark .text-yellow-800, .dark .text-yellow-900 { color: #fde68a; }
+  .dark .bg-green-50, .dark .bg-green-100 { background-color: #18372e; }
+  .dark .text-green-700, .dark .text-green-800 { color: #86efac; }
+  .dark .bg-green-200 { background-color: #1c4c3b; color: #dcfce7; }
+  .dark .bg-gradient-to-r.from-red-50 { background-image: none; background-color: #3c2028; color: #fecdd3; border-color: #7f1d1d; }
+  .dark .bg-gradient-to-r.from-red-50:hover { background-color: #512833; }
+  .dark .bg-gradient-to-r.from-blue-50 { background-image: none; background-color: #172c49; color: #dbeafe; border-color: #254970; }
+  .dark .bg-gradient-to-r.from-blue-50:hover { background-color: #213e62; }
+  .dark input:not([type=checkbox]):not([type=radio]):not([type=range]),
+  .dark textarea, .dark select { background-color: hsl(var(--card)); color: hsl(var(--foreground)); border-color: hsl(var(--border)); }
+  .dark .prose { color: #dbe4ef; --tw-prose-headings: #f1f5f9; --tw-prose-bold: #f1f5f9; --tw-prose-links: #93c5fd; }
+  .dark .custom-scrollbar::-webkit-scrollbar-thumb { background: #475569; }
+}
+
 @keyframes vibrate {
   0% {
     transform: translate(0);

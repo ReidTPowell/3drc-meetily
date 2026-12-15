@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import Analytics from '@/lib/analytics';
-import { applyPinnedSummaryLanguageToMeeting } from '@/lib/summary-language-preferences';
+import { applyPinnedSummaryLanguageToMeeting, readPinnedSummaryLanguageDefault } from '@/lib/summary-language-preferences';
 import { toast } from 'sonner';
 
 export interface AudioFileInfo {
@@ -11,6 +11,7 @@ export interface AudioFileInfo {
   duration_seconds: number;
   size_bytes: number;
   format: string;
+  has_video: boolean;
 }
 
 export interface ImportProgress {
@@ -24,6 +25,9 @@ export interface ImportResult {
   title: string;
   segments_count: number;
   duration_seconds: number;
+  screenshots_count: number;
+  summary_started?: boolean;
+  summary_error?: string | null;
 }
 
 export interface ImportError {
@@ -42,6 +46,7 @@ export interface UseImportAudioReturn {
   fileInfo: AudioFileInfo | null;
   progress: ImportProgress | null;
   error: string | null;
+  result: ImportResult | null;
   isProcessing: boolean;
   isBusy: boolean;
   selectFile: () => Promise<AudioFileInfo | null>;
@@ -51,7 +56,11 @@ export interface UseImportAudioReturn {
     title: string,
     language?: string | null,
     model?: string | null,
-    provider?: string | null
+    provider?: string | null,
+    extractScreenshots?: boolean,
+    separateSpeakers?: boolean,
+    expectedSpeakers?: number | null,
+    generateReport?: boolean
   ) => Promise<void>;
   cancelImport: () => Promise<void>;
   reset: () => void;
@@ -62,6 +71,7 @@ export function useImportAudio({
   onError,
 }: UseImportAudioOptions = {}): UseImportAudioReturn {
   const [status, setStatus] = useState<ImportStatus>('idle');
+  const [result, setResult] = useState<ImportResult | null>(null);
   const [fileInfo, setFileInfo] = useState<AudioFileInfo | null>(null);
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -74,6 +84,7 @@ export function useImportAudio({
 
   // Cancellation guard: prevents late events from updating state after cancel
   const isCancelledRef = useRef(false);
+  const nativeEventVersion = useRef(0);
 
   // Set up event listeners (registered once, use refs for callbacks)
   useEffect(() => {
@@ -85,6 +96,7 @@ export function useImportAudio({
       const unlistenProgress = await listen<ImportProgress>(
         'import-progress',
         (event) => {
+          nativeEventVersion.current++;
           if (isCancelledRef.current) return;
           setProgress(event.payload);
           setStatus('processing');
@@ -96,28 +108,38 @@ export function useImportAudio({
       }
       unlisteners.push(unlistenProgress);
 
+      const unlistenWarning = await listen<{ warning: string; details?: string }>('import-warning', event => {
+        if (!isCancelledRef.current) toast.warning(event.payload.warning, { description: event.payload.details });
+      });
+      if (cleanedUpRef.current) {
+        unlistenWarning();
+        unlisteners.forEach(unlisten => unlisten());
+        return;
+      }
+      unlisteners.push(unlistenWarning);
+
       // Completion event
       const unlistenComplete = await listen<ImportResult>(
         'import-complete',
         async (event) => {
-          if (isCancelledRef.current) return;
+          nativeEventVersion.current++;
+          isCancelledRef.current = false;
+          setResult(event.payload);
 
-          await Analytics.track('import_audio_completed', {
+          void Analytics.track('import_audio_completed', {
             success: 'true',
             duration_seconds: event.payload.duration_seconds.toString(),
             segments_count: event.payload.segments_count.toString()
-          });
+          }).catch(() => {});
 
           setStatus('complete');
           setProgress(null);
-          try {
-            await applyPinnedSummaryLanguageToMeeting(event.payload.meeting_id);
-          } catch (error) {
+          void applyPinnedSummaryLanguageToMeeting(event.payload.meeting_id).catch(error => {
             console.warn('Failed to apply pinned summary language to imported meeting:', error);
             toast.warning('Could not apply default summary language', {
               description: 'The imported meeting was saved, but the default summary language was not applied.',
             });
-          }
+          });
           onCompleteRef.current?.(event.payload);
         }
       );
@@ -132,9 +154,10 @@ export function useImportAudio({
       const unlistenError = await listen<ImportError>(
         'import-error',
         async (event) => {
-          if (isCancelledRef.current) return;
+          nativeEventVersion.current++;
+          if (isCancelledRef.current) { isCancelledRef.current = false; setStatus('idle'); setProgress(null); return; }
 
-          await Analytics.trackError('import_audio_failed', event.payload.error);
+          void Analytics.trackError('import_audio_failed', event.payload.error).catch(() => {});
 
           setStatus('error');
           setError(event.payload.error);
@@ -147,6 +170,17 @@ export function useImportAudio({
         return;
       }
       unlisteners.push(unlistenError);
+      // Recover a native job if the webview was reloaded while it was running.
+      try {
+        const beforeSnapshot = nativeEventVersion.current;
+        const snapshot = await invoke<{ processing: boolean; progress: ImportProgress | null; result: ImportResult | null; error: string | null }>('get_import_status');
+        if (!cleanedUpRef.current && beforeSnapshot === nativeEventVersion.current) {
+          if (snapshot.processing) { setStatus('processing'); setProgress(snapshot.progress); }
+          else if (snapshot.result) { setResult(snapshot.result); setStatus('complete'); }
+          else if (snapshot.error) { setError(snapshot.error); setStatus('error'); }
+        }
+      } catch { /* Existing native progress events still update the UI. */ }
+
     };
 
     setupListeners();
@@ -208,10 +242,15 @@ export function useImportAudio({
       title: string,
       language?: string | null,
       model?: string | null,
-      provider?: string | null
+      provider?: string | null,
+      extractScreenshots = true,
+      separateSpeakers = true,
+      expectedSpeakers: number | null = null,
+      generateReport = true
     ) => {
       isCancelledRef.current = false;
       setStatus('processing');
+      setResult(null);
       setError(null);
       setProgress(null);
 
@@ -232,6 +271,11 @@ export function useImportAudio({
           language: language || null,
           model: model || null,
           provider: provider || null,
+          extractScreenshots,
+          separateSpeakers,
+          expectedSpeakers,
+          generateReport,
+          summaryLanguage: readPinnedSummaryLanguageDefault(),
         });
       } catch (err: any) {
         setStatus('error');
@@ -251,9 +295,9 @@ export function useImportAudio({
     isCancelledRef.current = true;
     try {
       await invoke('cancel_import_command');
-      setStatus('idle');
-      setProgress(null);
+      setProgress({ stage: 'cancelling', progress_percentage: 0, message: 'Stopping the current import...' });
     } catch (err: any) {
+      isCancelledRef.current = false;
       console.error('Failed to cancel import:', err);
     }
   }, []);
@@ -272,6 +316,7 @@ export function useImportAudio({
     fileInfo,
     progress,
     error,
+    result,
     isProcessing: status === 'processing',
     isBusy: status === 'processing' || status === 'validating',
     selectFile,

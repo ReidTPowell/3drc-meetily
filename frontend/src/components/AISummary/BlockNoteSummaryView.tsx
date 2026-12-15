@@ -7,7 +7,9 @@ import { AISummary } from './index';
 import { Block } from '@blocknote/core';
 import { useCreateBlockNote } from '@blocknote/react';
 import { BlockNoteView } from '@blocknote/shadcn';
+import { useTheme } from '@/contexts/ThemeContext';
 import { blocksToMarkdownSafely } from '@/lib/blocknote-markdown';
+import { resolveLocalCropImage, inlineReportImages, illustratedReportDocument } from '@/lib/local-crop-images';
 import "@blocknote/shadcn/style.css";
 
 // Dynamically import BlockNote Editor to avoid SSR issues
@@ -31,6 +33,7 @@ interface BlockNoteSummaryViewProps {
 export interface BlockNoteSummaryViewRef {
   saveSummary: () => Promise<void>;
   getMarkdown: () => Promise<string>;
+  getHTML: () => Promise<string>;
   isDirty: boolean;
 }
 
@@ -75,6 +78,7 @@ export const BlockNoteSummaryView = forwardRef<BlockNoteSummaryViewRef, BlockNot
   meeting,
   onDirtyChange
 }, ref) => {
+  const { resolvedTheme } = useTheme();
   const { format, data } = detectSummaryFormat(summaryData);
   const [isDirty, setIsDirty] = useState(false);
   const [currentBlocks, setCurrentBlocks] = useState<Block[]>([]);
@@ -83,7 +87,8 @@ export const BlockNoteSummaryView = forwardRef<BlockNoteSummaryViewRef, BlockNot
 
   // Create BlockNote editor for markdown parsing
   const editor = useCreateBlockNote({
-    initialContent: undefined
+    initialContent: undefined,
+    resolveFileUrl: resolveLocalCropImage,
   });
 
   // Parse markdown to blocks when format is markdown
@@ -167,11 +172,16 @@ export const BlockNoteSummaryView = forwardRef<BlockNoteSummaryViewRef, BlockNot
   // Expose methods to parent via ref
   useImperativeHandle(ref, () => ({
     saveSummary: handleSave,
+    getHTML: async () => {
+      const blocks = format === 'markdown' ? editor.document
+        : currentBlocks.length ? currentBlocks : (data?.summary_json as unknown as Block[] | undefined) || [];
+      const html = await editor.blocksToHTMLLossy(blocks);
+      return illustratedReportDocument(await inlineReportImages(html));
+    },
     getMarkdown: async () => {
       try {
         console.log('🔍 getMarkdown called, format:', format);
         console.log('🔍 currentBlocks length:', currentBlocks.length);
-        console.log('🔍 data:', data);
 
         // For markdown format - use the main editor
         if (format === 'markdown' && editor) {
@@ -265,7 +275,7 @@ export const BlockNoteSummaryView = forwardRef<BlockNoteSummaryViewRef, BlockNot
                 handleEditorChange(editor.document);
               }
             }}
-            theme="light"
+            theme={resolvedTheme}
           />
         </div>
       </div>
