@@ -1,0 +1,8 @@
+{
+  "mode": "artifact-signing",
+  "expectedPublisher": "Reid T. Powell",
+  "signtoolPath": "C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.26100.0\\x64\\signtool.exe",
+  "signingClientDll": "",
+  "metadataPath": "",
+  "certificateThumbprint": ""
+}

@@ -20,6 +20,8 @@ that step requires internet access. Transcription models are downloaded on deman
 
 No 3DRC code-signing certificate is configured. Verify the download against
 `SHA256SUMS.txt`. Managed Windows machines may require administrator approval.
+The [signing setup guide](3DRC-SIGNING.md) describes the opt-in pipeline and
+the verified identity required before publishing a signed release.
 
 Uninstall through Windows **Installed apps > 3DRC Meetily**, or `Uninstall.exe`
 in its program folder. Uninstall removes the installed program files and its

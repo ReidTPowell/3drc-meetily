@@ -114,3 +114,5 @@ frontend/src-tauri/binaries/
 **/codex-auth/
 release-staging/
 release-artifacts/
+**/signing.local.json
+**/artifact-metadata.local.json

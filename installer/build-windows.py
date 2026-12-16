@@ -109,16 +109,35 @@ def nsis_quote(path):
         raise ValueError("Unsupported installer path")
     return value.replace("/", "\\")
 
+def signing_arguments(path, config):
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    return [str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File", str(ROOT / "installer/sign-windows.ps1"), "-ConfigPath", str(config), "-FilePath", str(path)]
+
+def sign_executable(path, config):
+    subprocess.run(signing_arguments(path, config), check=True)
+
+def uninstaller_sign_command(config):
+    arguments = signing_arguments("%1", config)
+    # NSIS invokes system(); reject shell metacharacters in every supplied path.
+    for argument in arguments[:-1]:
+        if any(character in argument for character in "%!&|<>^'\r\n$"):
+            raise ValueError("Unsupported character in signing command path")
+    return subprocess.list2cmdline(arguments[:-1]) + ' "%1"'
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-root", type=Path, default=ROOT)
     parser.add_argument("--cache", type=Path, default=ROOT.parent / "build-tools")
     parser.add_argument("--output", type=Path, default=ROOT / "release-artifacts")
     parser.add_argument("--check-only", action="store_true", help="Verify/stage prerequisites without creating an installer")
+    parser.add_argument("--signing-config", type=Path, help="Sign owned binaries, uninstaller and setup with an approved signing identity")
     args = parser.parse_args()
     if os.name != "nt":
         raise RuntimeError("Build this installer on Windows.")
     build, cache, output = args.build_root.resolve(), args.cache.resolve(), args.output.resolve()
+    signing_config = args.signing_config.resolve(strict=True) if args.signing_config else None
+    if signing_config and args.output == ROOT / "release-artifacts":
+        output = output / "signed"
     cache.mkdir(parents=True, exist_ok=True)
     output.mkdir(parents=True, exist_ok=True)
     ensure_same_source(build)
@@ -207,6 +226,11 @@ def main():
             print("Installer payload prerequisites verified; no setup executable created.")
             return
 
+        if signing_config:
+            # Sign copies only. Preserve third-party binaries and unsigned build outputs.
+            sign_executable(payload / "meetily.exe", signing_config)
+            sign_executable(payload / "llama-helper.exe", signing_config)
+
         files = sorted(path for path in payload.rglob("*") if path.is_file())
         manifest = {"product": "3DRC Meetily", "version": version, "files": [{"path": p.relative_to(payload).as_posix(), "bytes": p.stat().st_size, "sha256": digest(p)} for p in files]}
         manifest_path = output / "payload-manifest.json"
@@ -236,7 +260,11 @@ def main():
                     raise RuntimeError("Invalid NSIS archive path")
             archive.extractall(nsis_folder)
         parameters = {"OUTPUT": installer, "VERSION": version, "ICON": ROOT / "frontend/src-tauri/icons/app_icon.ico", "LICENSE": ROOT / "LICENSE.md", "INSTALL_FILES": install_include, "UNINSTALL_FILES": uninstall_include}
+        if signing_config:
+            parameters["SIGN_COMMAND"] = uninstaller_sign_command(signing_config)
         subprocess.run([str(makensis), "/V2", *[f"/D{key}={value}" for key, value in parameters.items()], str(ROOT / "installer/windows.nsi")], check=True)
+        if signing_config:
+            sign_executable(installer, signing_config)
         checksum = digest(installer)
         (output / "SHA256SUMS.txt").write_text(f"{checksum}  {installer.name}\n{digest(manifest_path)}  {manifest_path.name}\n", encoding="ascii")
         print(f"Built {installer.name}: {installer.stat().st_size:,} bytes; SHA-256 {checksum}")
