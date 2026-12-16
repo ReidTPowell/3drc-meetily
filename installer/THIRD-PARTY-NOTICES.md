@@ -5,7 +5,7 @@ Meetily and fork source: https://github.com/ReidTPowell/3drc-meetily (MIT).
 The payload manifest records every installed payload file and its SHA-256.
 
 - OpenAI Codex CLI 0.177.4: Apache-2.0. The included CLI is unmodified.
-  License: licenses/CODEX-LICENSE.txt.
+  License: licenses/CODEX-LICENSE.txt. Notice: licenses/CODEX-NOTICE.txt.
   Source: https://github.com/openai/codex/tree/rust-v0.177.4
 - FFmpeg 8.0.1 essentials by Gyan Doshi: GPLv3. Runs as a separate program.
   License and build configuration: licenses/FFMPEG-LICENSE and licenses/FFMPEG-README.txt.

@@ -91,5 +91,27 @@ build lint targets the new provider panel and type-checks every route; native
 tests and the complete local frontend regression suite are separate checks.
 This limited lint scope is explicit in `next.config.js`.
 
+## Verification results
+
+- 74 affected native tests and all 39 local frontend regression tests passed.
+  The provider panel also passed its final focused UI test run.
+- The optimized Windows build and static frontend type/build checks passed.
+  Both locally built executables contain zero occurrences of the build user's
+  name in UTF-8 or UTF-16, and the packaging guard rejects local profile paths.
+- The final JavaScript audit reports one high-severity finding (Zod), with no
+  critical, moderate, or low findings. The full Rust graph has 13 package
+  versions with advisories, including the remaining categories listed above.
+- The installer was run silently in an isolated QA folder. All 49 payload
+  file hashes matched the manifest. A credential/private-marker scan of 53
+  extracted/test files found no matches. Uninstall removed every payload file
+  while preserving an unrelated sentinel file and a separate synthetic profile.
+- Normal per-user installation completed successfully and created the new
+  3DRC Meetily shortcuts. The existing library was not packaged or removed.
+- Final native UI automation was blocked by the desktop helper error
+  `failed to activate captured window`, including after one recovery retry.
+  The older running app was left open to preserve potential unsaved edits.
+  Quit other Meetily versions before launching the new shortcut and completing
+  Codex sign-in. No authenticated cloud summary is claimed as verified.
+
 Use [the Windows guide](3DRC-WINDOWS.md) for installation and data-preserving
 uninstall, and [provider setup](3DRC-PROVIDERS.md) for connection behavior.

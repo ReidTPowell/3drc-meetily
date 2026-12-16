@@ -6,8 +6,7 @@ Name "3DRC Meetily"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\3DRC Meetily"
 RequestExecutionLevel user
-SetCompressor /SOLID lzma
-SetCompressorDictSize 64
+SetCompressor /SOLID zlib
 VIProductVersion "0.5.1.1"
 VIAddVersionKey "ProductName" "3DRC Meetily"
 VIAddVersionKey "FileDescription" "3DRC Meetily Windows installer"

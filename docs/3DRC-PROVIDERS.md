@@ -65,3 +65,5 @@ readable and are encrypted on the next save; other legacy provider key columns
 and old backups are not automatically migrated. Treat the entire app profile
 and its backups as private. Use a provider/account authorized for the material
 you submit. The repository and installer contain no shared account or key.
+Older builds cannot use the newly encrypted custom-server key format; re-enter
+credentials if returning to an older version or moving to another Windows account.

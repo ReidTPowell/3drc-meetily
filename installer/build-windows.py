@@ -156,6 +156,8 @@ def main():
         # License from the same pinned upstream release source.
         codex_license = fetch(cache, "codex-0.177.4-LICENSE", "https://raw.githubusercontent.com/openai/codex/rust-v0.177.4/LICENSE")
         copy(codex_license, payload, "licenses/CODEX-LICENSE.txt")
+        codex_notice = fetch(cache, "codex-0.177.4-NOTICE", "https://raw.githubusercontent.com/openai/codex/rust-v0.177.4/NOTICE")
+        copy(codex_notice, payload, "licenses/CODEX-NOTICE.txt")
         ffmpeg_archive = fetch(cache, "ffmpeg-8.0.1-essentials_build.zip")
         with zipfile.ZipFile(ffmpeg_archive) as archive:
             for name in ["LICENSE", "README.txt"]:
