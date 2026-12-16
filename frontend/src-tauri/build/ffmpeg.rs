@@ -103,6 +103,10 @@ fn download_and_extract_ffmpeg(
         let content = response.bytes()
             .map_err(|e| format!("Failed to read response: {}", e))?;
 
+        if target.contains("windows") {
+            use sha2::{Digest, Sha256};
+            if format!("{:x}", Sha256::digest(&content)) != "e2aaeaa0fdbc397d4794828086424d4aaa2102cef1fb6874f6ffd29c0b88b673" { return Err("FFmpeg archive SHA-256 mismatch".into()); }
+        }
         file.write_all(&content)
             .map_err(|e| format!("Failed to write archive: {}", e))?;
     }
@@ -224,7 +228,7 @@ fn extract_zip(
             Some(name) => extract_dir.join(name),
             None => {
                 // Skip entries with path traversal sequences (e.g., "../")
-                println!("cargo:warning=⚠️  Skipping suspicious ZIP entry: {}", file.name());
+                println!("cargo:warning=⚠️  Skipping suspicious ZIP entry: {:?}", file.name());
                 continue;
             }
         };
@@ -331,6 +335,14 @@ fn find_ffmpeg_in_extracted_dir(
 
 /// Verify FFmpeg binary is functional (runs -version successfully)
 fn verify_ffmpeg_binary(path: &std::path::PathBuf) -> bool {
+    #[cfg(windows)] {
+        use sha2::{Digest, Sha256};
+        let Ok(bytes) = std::fs::read(path) else { return false; };
+        if format!("{:x}", Sha256::digest(&bytes)) != "cd3baed3247cdb75db64f6f6d7921669d1afd9750b59c6c88a6ff9e68bf94b7c" {
+            println!("cargo:warning=FFmpeg SHA-256 mismatch; refusing to execute this binary.");
+            return false;
+        }
+    }
     match std::process::Command::new(path)
         .arg("-version")
         .output()

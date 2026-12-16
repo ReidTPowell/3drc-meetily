@@ -126,7 +126,9 @@ pub fn runtime_dir() -> Result<PathBuf> {
     {
         return Ok(installed);
     }
+    #[cfg(debug_assertions)]
     let development = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local-runtime/diarization");
+    #[cfg(debug_assertions)]
     if development
         .join("sherpa-onnx-offline-speaker-diarization.exe")
         .is_file()

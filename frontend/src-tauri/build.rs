@@ -4,6 +4,8 @@ mod ffmpeg;
 mod onnxruntime;
 
 fn main() {
+    #[cfg(target_os = "windows")]
+    println!("cargo:rustc-link-arg=/PDBALTPATH:meetily.pdb");
     // GPU Acceleration Detection and Build Guidance
     detect_and_report_gpu_capabilities();
 

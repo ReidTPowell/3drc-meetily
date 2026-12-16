@@ -22,18 +22,31 @@ See [the upstream README](README.upstream.md) for the original project.
   and optional automatic sync while the app is open.
 - Local topic matching to group related conversations into sidebar folders.
 - Light, Dark, and System appearance; speaker labels and background imports.
+- Saved TAMU Gateway / TAMU AI Chat connections and OpenAI Codex browser sign-in.
+- A Windows installer with a payload hash manifest and data-preserving uninstall.
 
 The added native capture, image-processing, and media workflow is developed and
 validated on **Windows x64**. Other platforms retain upstream code but have not
 been validated for this fork's added native features.
 
+## Windows installer
+
+Download the Windows x64 setup executable from [3DRC Releases](https://github.com/ReidTPowell/3drc-meetily/releases).
+The installer includes the modified app, Codex CLI, media tools, and local speaker models.
+Rust, Node.js, and Python are not needed to install it. See the
+[installation guide](docs/3DRC-WINDOWS.md), [provider setup](docs/3DRC-PROVIDERS.md),
+and [audit limitations](docs/3DRC-SECURITY-AUDIT.md).
+
 ## Team setup
 
-1. Build the Windows app below. Fully quit other Meetily instances before
+1. Run the Windows installer, or build the app below. Fully quit other Meetily instances before
    launching it: this fork currently retains upstream's `com.meetily.ai` profile
    and shares its meeting database. Back up existing data before switching builds.
 2. Complete onboarding, select a local transcription model, and configure your
-   own summary provider. Credentials and model weights are not in this repository.
+   own summary provider. **Provider connections** in Summary settings offers
+   **TAMU Gateway**, **TAMU AI Chat**, and **OpenAI Codex**. Each TAMU connection
+   retains its own API key and model. Codex offers **Sign in with ChatGPT**.
+   Credentials and model weights are not in this repository.
 3. In **Settings > General > Scientific images**, optionally enable image
    interpretation, enter a vision model supported by your gateway, then save and
    test it. GPT-4.1 has been exercised with synthetic material. Screenshot pixels

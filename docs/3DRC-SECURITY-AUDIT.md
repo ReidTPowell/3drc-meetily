@@ -1,0 +1,95 @@
+# 3DRC release security review
+
+Date: December 16, 2026. Scope: the Windows x64 community prerelease,
+current fork source, its inherited Git history, connection handling, and the
+installer payload. This is a targeted review, not a penetration test or a claim
+that all dependencies are free of vulnerabilities.
+
+## Private data and publication
+
+- Reviewed 613 historical commits and 3,128 Git blob objects. Exact comparisons
+  against locally configured credentials found no credential matches in those
+  historical blobs or the current source. No credential values were printed.
+- Gitleaks 8.30.0 found nine historical matches for inherited upstream PostHog
+  public client ingestion keys. Exact reviewed fingerprints are recorded in
+  `.gitleaksignore`; arbitrary future findings are not suppressed. The current
+  source is clean after removing obsolete backups and upstream key literals.
+- Removed an inherited legacy environment file and an old runtime log from the
+  current source. They remain in upstream history; the fork's new commits did
+  not introduce personal meeting data. History was not rewritten.
+- Ignore rules now cover environment files, rotated logs, credentials,
+  certificates, auth caches, generated programs and release staging.
+- Installer packaging reads only explicit build resources and verified public
+  dependencies. It does not read the application profile, Zoom folder,
+  recordings, database, screenshots, transcripts, settings, logs, or bulk jobs.
+  Debug symbols and private maintenance executables are excluded.
+- The release includes file sizes and SHA-256 hashes in `payload-manifest.json`
+  and an installer checksum in `SHA256SUMS.txt`.
+
+## Changes made during review
+
+- Removed the upstream updater endpoint, signing key, native plugin registration
+  and capability. About opens this fork's releases. Automatic installation is
+  disabled rather than trusting the upstream application's update feed.
+- Disabled the inherited upstream analytics connection. Removed configuration
+  objects from console diagnostics and response bodies from provider errors,
+  which may otherwise contain access-session details or private content.
+- New TAMU presets validate their HTTPS host before saving. Keys for presets
+  and newly saved custom-server settings use Windows DPAPI. The two TAMU
+  connections retain separate credentials and models.
+- Codex uses the official checksum-pinned CLI, a dedicated home, and Windows
+  credential storage. It receives no unrelated process credentials. Summary
+  runs exclude user coding config, connectors, plugins, shell/browser/computer
+  tools and web search, use an empty temporary workspace, and do not persist
+  session rollouts. Prompt text is sent through standard input. Output errors
+  are sanitized; incomplete responses cannot become successful summaries.
+- Release build paths are remapped, development-only speaker fallbacks are
+  excluded, and the executable's PDB reference contains only a file name.
+- FFmpeg's archive and Windows executable are verified before extraction/use.
+  Codex, NSIS, ONNX Runtime, and diarization assets are checksum-pinned.
+  Microsoft WebView2 and VC runtime files require valid Microsoft signatures.
+- Updated compatible Rust and JavaScript dependencies, including the editor's
+  paste handling, Tiptap attributes, HTTP/TLS, archive processing, Next.js and
+  build tooling. Preserved the matching llama.cpp native binding version.
+
+## Remaining findings and limits
+
+The prerelease does **not** have a clean dependency bill of health. The inherited
+BlockNote integration still requires Zod 3.25.76. Its oversized constrained
+collection validation has a high-severity advisory; the published fix is in
+Zod 4. A forced major-version override was avoided because it would violate the
+editor's dependency contract. This needs an editor migration and regression
+testing. Do not treat generated/imported content as trusted executable input.
+
+Rust's dependency graph also retains legacy findings: SQLite through SQLx 0.8,
+legacy TLS/HTTP/root certificates through the disabled analytics library,
+`atty`, `ringbuf`, RSA, and unmaintained date/Unix integration crates. Some are
+platform-specific or have exploit preconditions unlike this app's use; that is
+not evidence they are all harmless. A later dependency migration is required.
+The direct application HTTP client uses the updated TLS stack. The archive
+build dependency was upgraded and downloads remain hash-verified. No database
+file supplied by another party was tested as an adversarial input.
+
+The installer is unsigned. No signing identity or updater signature is claimed.
+The missing-WebView2 first-install path needs network access and was not tested
+by removing the user's existing Microsoft runtime. Fresh Windows hardware,
+microphone/system capture, and every GPU configuration were not retested.
+
+Legacy provider key columns and old backups may still contain plaintext keys
+locally. DPAPI protects newly saved custom/preset keys, not the entire database
+or its backups. Codex auth is managed by the CLI's OS credential store. Treat
+the application profile and backup copies as private and do not publish them.
+
+Provider UI and signed-out Codex CLI behavior use synthetic tests. A user must
+complete browser authentication; no authentication dialog was automated. Live
+TAMU AI Chat and authenticated Codex summaries remain account-dependent checks.
+Image interpretation retains its own explicit endpoint approval. Changing a
+summary provider does not authorize silent image transfer to another provider.
+
+The upstream repository's full ESLint baseline contains existing errors. Release
+build lint targets the new provider panel and type-checks every route; native
+tests and the complete local frontend regression suite are separate checks.
+This limited lint scope is explicit in `next.config.js`.
+
+Use [the Windows guide](3DRC-WINDOWS.md) for installation and data-preserving
+uninstall, and [provider setup](3DRC-PROVIDERS.md) for connection behavior.

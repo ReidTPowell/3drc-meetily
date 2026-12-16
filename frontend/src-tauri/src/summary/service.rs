@@ -361,7 +361,7 @@ impl SummaryService {
         };
 
         // Validate and setup api_key, Flexible for Ollama, BuiltInAI, and CustomOpenAI
-        let api_key = if provider == LLMProvider::Ollama || provider == LLMProvider::BuiltInAI || provider == LLMProvider::CustomOpenAI {
+        let api_key = if provider == LLMProvider::Ollama || provider == LLMProvider::BuiltInAI || provider == LLMProvider::CustomOpenAI || provider == LLMProvider::Codex {
             // These providers don't require API keys from the standard database column
             String::new()
         } else {
@@ -510,8 +510,7 @@ impl SummaryService {
             }
         } else { None };
         let text=scientific_context.as_ref().and_then(|c|c.corrected_transcript.clone()).unwrap_or(text);
-        // The verified vision model also synthesizes scientific reports through the same gateway.
-        let model_name=if provider==LLMProvider::CustomOpenAI {scientific_context.as_ref().and_then(|c|c.evidence.vision_model.clone()).unwrap_or(model_name)}else{model_name};
+        // Preserve the selected summary model; image analysis has its own approved model.
         let custom_openai_max_tokens=if scientific_context.is_some() && provider==LLMProvider::CustomOpenAI {Some(custom_openai_max_tokens.unwrap_or(16384).max(16384))}else{custom_openai_max_tokens};
         let custom_prompt = scientific_context.as_ref().map(|context| context.enrich_prompt(&custom_prompt)).unwrap_or(custom_prompt);
         let template_fingerprint = template_cache_fingerprint(&template);

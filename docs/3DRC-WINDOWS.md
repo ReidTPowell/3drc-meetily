@@ -1,4 +1,54 @@
-# Windows runtime layout
+# Install 3DRC Meetily on Windows
+
+Download the Windows x64 setup executable from
+[the fork's Releases page](https://github.com/ReidTPowell/3drc-meetily/releases).
+This is an unsigned community prerelease; read the
+[audit and limitations](3DRC-SECURITY-AUDIT.md).
+
+1. Fully quit Meetily from its tray menu. Back up your library before upgrading.
+2. Run setup. The default location is `%LOCALAPPDATA%/Programs/3DRC Meetily`.
+   It installs for the current Windows user.
+3. Launch **3DRC Meetily** from its desktop or Start menu shortcut.
+4. Complete onboarding if needed, download a local transcription model, and
+   [configure a summary provider](3DRC-PROVIDERS.md).
+
+Rust, Node.js, and Python are not needed for installation. Setup includes the
+app, official Codex CLI, FFmpeg, ONNX Runtime, speaker-separation runtime and
+models, templates, licenses, and app-local Microsoft Visual C++ runtime files.
+If WebView2 is absent, Microsoft's signed Evergreen bootstrapper installs it;
+that step requires internet access. Transcription models are downloaded on demand.
+
+No 3DRC code-signing certificate is configured. Verify the download against
+`SHA256SUMS.txt`. Managed Windows machines may require administrator approval.
+
+Uninstall through Windows **Installed apps > 3DRC Meetily**, or `Uninstall.exe`
+in its program folder. Uninstall removes the installed program files and its
+shortcuts. Meetings, recordings, settings, downloaded models, and unknown files
+placed inside the program folder are preserved. No personal profile is packaged.
+Updates are installed from this fork's releases; upstream automatic updates are disabled.
+
+## Build the installer
+
+Follow the root README's source-build prerequisites, then run:
+
+```powershell
+.\build-local.ps1 -Action Test
+.\build-local.ps1 -Action Build
+python installer/build-windows.py
+```
+
+The script checks download hashes, validates signatures for Microsoft
+prerequisites, stages an explicit file allowlist, and produces setup,
+`payload-manifest.json`, and `SHA256SUMS.txt` in `release-artifacts/`.
+Its verified download cache is in the sibling `build-tools` directory.
+Debug symbols, app data, settings, recordings, logs, and private maintenance
+jobs are excluded. Release compiler paths are remapped to remove user names.
+
+For automated validation, `/S /QA /D=<isolated folder>` installs silently without
+normal shortcuts or Installed apps registration. The QA marker makes its
+uninstaller preserve normal registration. Use a disposable program folder.
+
+## Runtime layout for developers
 
 After a successful source build, package only application resources, never the
 app-data or recordings directories. Start with an empty output folder.
@@ -12,7 +62,7 @@ app-data or recordings directories. Start with an empty output folder.
 | `frontend/src-tauri/binaries/onnxruntime/onnxruntime_providers_shared.dll` | `onnxruntime_providers_shared.dll` |
 | `frontend/src-tauri/binaries/onnxruntime/onnxruntime-LICENSE.txt` | `onnxruntime-LICENSE.txt` |
 | `frontend/src-tauri/templates/` | `templates/` |
-| `LICENSE.md` | `MEETILY-LICENSE.md` |
+| `LICENSE.md` | `LICENSE.txt` |
 
 For optional local speaker diarization, run `python prepare-diarization.py` and
 copy `local-runtime/diarization/` alongside the app. It includes the pinned

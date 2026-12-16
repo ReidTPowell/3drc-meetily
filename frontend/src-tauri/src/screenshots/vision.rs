@@ -526,14 +526,6 @@ pub async fn analyze(
     cancel: &CancellationToken,
     progress: impl Fn(usize, usize, &str, usize),
 ) -> Result<Analysis, String> {
-    let cfg = SettingsRepository::get_custom_openai_config(pool)
-        .await
-        .map_err(|_| "Cannot load gateway settings.")?
-        .ok_or("Configure your Custom summary gateway before image analysis.")?;
-    validate_endpoint(&cfg.endpoint)?;
-    if cfg.endpoint.trim_end_matches('/') != settings.approved_endpoint.trim_end_matches('/') {
-        return Err("Your gateway URL changed. Save image-analysis settings again to confirm the destination for screenshots.".into());
-    }
     let folder: Option<(Option<String>,)> =
         sqlx::query_as("SELECT folder_path FROM meetings WHERE id=?")
             .bind(meeting_id)
@@ -555,6 +547,17 @@ pub async fn analyze(
         let _guard = FILES.lock().unwrap();
         read_manifest(&dir)?.screenshots
     };
+    if shots.is_empty() {
+        return Ok(Analysis { evidence: Default::default(), corrected_transcript: String::new(), correction_count: 0 });
+    }
+    let cfg = SettingsRepository::get_custom_openai_config(pool)
+        .await
+        .map_err(|_| "Cannot load gateway settings.")?
+        .ok_or("Configure your Custom summary gateway before image analysis.")?;
+    validate_endpoint(&cfg.endpoint)?;
+    if cfg.endpoint.trim_end_matches('/') != settings.approved_endpoint.trim_end_matches('/') {
+        return Err("Your gateway URL changed. Save image-analysis settings again to confirm the destination for screenshots.".into());
+    }
     let segments:Vec<Segment>=sqlx::query_as("SELECT id,transcript,audio_start_time,timestamp,speaker FROM transcripts WHERE meeting_id=? ORDER BY COALESCE(audio_start_time,0),rowid").bind(meeting_id).fetch_all(pool).await.map_err(|_|"Cannot load transcript context for images.")?;
     let raw = corrected_text(&segments, &[]);
     let transcript_hash = fingerprint(raw.as_bytes());
@@ -823,6 +826,16 @@ pub async fn scientific_test_vision<R: Runtime>(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn text_only_meeting_does_not_require_an_image_gateway() {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE meetings(id TEXT,folder_path TEXT)").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO meetings VALUES('synthetic-no-images',NULL)").execute(&pool).await.unwrap();
+        // No settings table, API key, or endpoint approval is present.
+        let result = analyze(&pool, "synthetic-no-images", &VisionSettings::default(), &CancellationToken::new(), |_,_,_,_| {}).await.unwrap();
+        assert_eq!(result.correction_count, 0);
+        assert!(result.evidence.crops.is_empty());
+    }
     use super::*;
     #[test]
     fn grammar_and_typography_are_not_transcription_corrections() {

@@ -52,6 +52,9 @@ pub mod groq;
 pub mod openrouter;
 pub mod parakeet_engine;
 pub mod state;
+pub mod secrets;
+pub mod provider_connections;
+pub mod codex_provider;
 pub mod screenshots;
 pub mod scientific_report;
 pub mod speakers;
@@ -575,7 +578,7 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_log::Builder::new().skip_logger().build())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+
         .plugin(tauri_plugin_process::init())
         .manage(whisper_engine::parallel_commands::ParallelProcessorState::new())
         .manage(Arc::new(RwLock::new(
@@ -860,6 +863,11 @@ pub fn run() {
             api::api_get_profile,
             api::api_save_profile,
             api::api_update_profile,
+            provider_connections::provider_connections,
+            provider_connections::save_provider_connection,
+            codex_provider::codex_connection_status,
+            codex_provider::codex_sign_in,
+            codex_provider::codex_sign_out,
             api::api_get_model_config,
             api::api_save_model_config,
             api::api_get_api_key,

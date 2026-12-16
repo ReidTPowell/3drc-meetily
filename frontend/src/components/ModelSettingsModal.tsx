@@ -29,9 +29,10 @@ import {
 } from '@/components/ui/command';
 import { cn, isOllamaNotInstalledError } from '@/lib/utils';
 import { toast } from 'sonner';
+import { ProviderConnections } from './ProviderConnections';
 
 export interface ModelConfig {
-  provider: 'ollama' | 'groq' | 'claude' | 'openai' | 'openrouter' | 'builtin-ai' | 'custom-openai';
+  provider: 'ollama' | 'groq' | 'claude' | 'openai' | 'openrouter' | 'builtin-ai' | 'custom-openai' | 'openai-codex';
   model: string;
   whisperModel: string;
   apiKey?: string | null;
@@ -239,6 +240,7 @@ export function ModelSettingsModal({
     openai: openaiModels.length > 0 ? openaiModels : OPENAI_FALLBACK_MODELS,
     openrouter: openRouterModels.map((m) => m.id),
     'builtin-ai': builtinAiModels.map((m) => m.name),
+    'openai-codex': ['default'],
     'custom-openai': customOpenAIModel ? [customOpenAIModel] : [], // User specifies model manually
   };
 
@@ -660,7 +662,7 @@ export function ModelSettingsModal({
       model: modelConfig.provider === 'custom-openai' ? customOpenAIModel.trim() : modelConfig.model,
     };
     setModelConfig(updatedConfig);
-    console.log('ModelSettingsModal - handleSave - Updated ModelConfig:', updatedConfig);
+
 
     // Persist confirmed model choice to per-provider cache
     if (updatedConfig.model) {
@@ -817,6 +819,7 @@ export function ModelSettingsModal({
       </div>
 
       <div className="space-y-4">
+        <ProviderConnections modelConfig={modelConfig} setModelConfig={setModelConfig} />
         <div>
           <Label>Summarization Model</Label>
           <div className="flex space-x-2 mt-1">
@@ -848,7 +851,8 @@ export function ModelSettingsModal({
                 setModelConfig({
                   ...modelConfig,
                   provider,
-                  model,
+                  model: provider === 'openai-codex' ? 'default' : model,
+                  apiKey: null,
                 });
                 // API key is now synced automatically via useEffect watching providerApiKeys
 
@@ -888,7 +892,8 @@ export function ModelSettingsModal({
                 <SelectItem value="custom-openai">Custom Server (OpenAI)</SelectItem>
                 <SelectItem value="groq">Groq</SelectItem>
                 <SelectItem value="ollama">Ollama</SelectItem>
-                <SelectItem value="openai">OpenAI</SelectItem>
+                <SelectItem value="openai">OpenAI API</SelectItem>
+                <SelectItem value="openai-codex">OpenAI Codex (ChatGPT sign-in)</SelectItem>
                 <SelectItem value="openrouter">OpenRouter</SelectItem>
               </SelectContent>
             </Select>

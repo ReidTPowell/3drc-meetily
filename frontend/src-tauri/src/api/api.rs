@@ -1382,7 +1382,7 @@ pub async fn api_test_custom_openai_connection<R: Runtime>(
                             endpoint_origin,
                             status
                         );
-                        Err(format!("Endpoint is reachable but returned invalid JSON: {}. Response: {}", error, response_text))
+                        Err("The endpoint returned a login page or invalid JSON. Check the API base URL, API key and university access requirements. Browser sign-in alone may not authenticate API calls.".into())
                     }
                 }
             } else {
@@ -1391,7 +1391,7 @@ pub async fn api_test_custom_openai_connection<R: Runtime>(
                     endpoint_origin,
                     status
                 );
-                Err(format!("Connection failed with status {}: {}", status, response_text))
+                Err(format!("Connection failed with status {}. Check the API key, model access and provider usage allowance.", status))
             }
         }
         Err(error) => {

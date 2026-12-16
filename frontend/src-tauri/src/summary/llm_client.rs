@@ -236,6 +236,7 @@ pub enum LLMProvider {
     OpenRouter,
     BuiltInAI,
     CustomOpenAI,
+    Codex,
 }
 
 impl LLMProvider {
@@ -248,6 +249,7 @@ impl LLMProvider {
             "ollama" => Ok(Self::Ollama),
             "openrouter" => Ok(Self::OpenRouter),
             "builtin-ai" | "local-llama" | "localllama" => Ok(Self::BuiltInAI),
+            "openai-codex" => Ok(Self::Codex),
             "custom-openai" => Ok(Self::CustomOpenAI),
             _ => Err(format!("Unsupported LLM provider: {}", s)),
         }
@@ -292,6 +294,12 @@ pub(crate) async fn generate_summary(
         if token.is_cancelled() {
             return Err("Summary generation was cancelled".to_string());
         }
+    }
+
+    if provider == &LLMProvider::Codex {
+        let dir = app_data_dir.ok_or("App data folder is required for Codex.")?;
+        return crate::codex_provider::generate(dir, model_name, system_prompt, user_prompt, cancellation_token).await
+            .map(|content| LlmCompletion { content, reasoning_stripped: false });
     }
 
     // Handle BuiltInAI provider separately (uses local sidecar, no HTTP API)
@@ -360,7 +368,7 @@ pub(crate) async fn generate_summary(
             );
             ("https://api.anthropic.com/v1/messages".to_string(), header_map)
         }
-        LLMProvider::BuiltInAI => {
+        LLMProvider::Codex | LLMProvider::BuiltInAI => {
             // This case is handled earlier with early returns
             unreachable!("BuiltInAI is handled before this match statement")
         }
@@ -459,8 +467,8 @@ pub(crate) async fn generate_summary(
         if provider != &LLMProvider::Ollama || !ollama_rejects_reasoning_effort(status, &error_body) {
             warn!("{}", llm_http_failure_log_message(provider, status, error_body.len()));
             return Err(format!(
-                "LLM API request failed with status {}: {}",
-                status, error_body
+                "LLM API request failed with status {}. Check the API key, sign-in, model access, or provider usage allowance.",
+                status
             ));
         }
 
@@ -497,8 +505,8 @@ pub(crate) async fn generate_summary(
             .unwrap_or_else(|error| format!("Failed to read LLM error response body: {error}"));
         warn!("{}", llm_http_failure_log_message(provider, status, error_body.len()));
         return Err(format!(
-            "LLM API request failed with status {}: {}",
-            status, error_body
+            "LLM API request failed with status {}. Check the API key, sign-in, model access, or provider usage allowance.",
+            status
         ));
     }
 
@@ -509,7 +517,7 @@ pub(crate) async fn generate_summary(
             cancellation_token,
         )
         .await?
-        .map_err(|e| format!("Failed to parse LLM response: {}", e))?;
+        .map_err(|_| "The LLM endpoint did not return a valid JSON completion. Check the API base URL and sign-in. A browser login page cannot serve as an API endpoint.".to_string())?;
 
         info!("🐞 LLM Response received from Claude");
 
@@ -523,7 +531,7 @@ pub(crate) async fn generate_summary(
             cancellation_token,
         )
         .await?
-        .map_err(|e| format!("Failed to parse LLM response: {}", e))?;
+        .map_err(|_| "The LLM endpoint did not return a valid JSON completion. Check the API base URL and sign-in. A browser login page cannot serve as an API endpoint.".to_string())?;
 
         info!("🐞 LLM Response received from {}", provider_name(provider));
         chat_response.completion()
@@ -712,10 +720,11 @@ mod tests {
             None,
         )
         .await
-        .expect_err("custom provider failure should preserve its response body");
+        .expect_err("custom provider failure should not expose its response body");
         server.await.unwrap();
 
-        assert!(error.contains("REMOTE_BODY_SECRET"));
+        assert!(!error.contains("REMOTE_BODY_SECRET"));
+        assert!(error.contains("500"));
     }
 
     #[tokio::test]
@@ -1004,5 +1013,6 @@ fn provider_name(provider: &LLMProvider) -> &str {
         LLMProvider::BuiltInAI => "Built-in AI",
         LLMProvider::OpenRouter => "OpenRouter",
         LLMProvider::CustomOpenAI => "Custom OpenAI",
+        LLMProvider::Codex => "OpenAI Codex",
     }
 }

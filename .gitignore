@@ -99,3 +99,18 @@ frontend/src-tauri/binaries/
 **/audio_transcript*.txt
 
 /validation-output/
+
+# Private runtime data and credentials (including inherited legacy paths)
+*.env
+*.env.*
+!.env.example
+!*.env.example
+*.log.*
+*.pem
+*.key
+*.pfx
+*.p12
+**/auth.json
+**/codex-auth/
+release-staging/
+release-artifacts/

@@ -29,6 +29,17 @@ if (-not $env:LIBCLANG_PATH) {
 }
 $env:TAURI_GPU_FEATURE = 'none'
 $env:NEXT_TELEMETRY_DISABLED = '1'
+# Strip local user directory names from release compiler diagnostics and panic paths.
+if ($Action -eq 'Build') {
+    $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=C:\Build"
+    # Native assertions also embed __FILE__; MSVC's trim switch covers those.
+    $nativePrivacyFlags = "/d1trimfile:$env:USERPROFILE\ /pathmap:$env:USERPROFILE=C:\Build /experimental:deterministic"
+    $env:CFLAGS = $nativePrivacyFlags
+    $env:CXXFLAGS = $nativePrivacyFlags
+    # CMake-based dependencies can override CFLAGS; CL consumes this directly.
+    $env:_CL_ = "/d1trimfile:$env:USERPROFILE /pathmap:$env:USERPROFILE=C:\Build /experimental:deterministic"
+}
+
 # Meetily stages and verifies ONNX Runtime itself. With load-dynamic enabled,
 # this prevents ort-sys from downloading/copying a second runtime during tests.
 $env:ORT_LIB_LOCATION = Join-Path $PSScriptRoot 'frontend\src-tauri\binaries\onnxruntime'
@@ -63,6 +74,9 @@ if ($Action -eq 'Check') {
     # Wry imports Common Controls v6 functions, so embed that dependency explicitly.
     $manifestPath = Join-Path $PSScriptRoot 'frontend\tests\fixtures\native-tests.manifest'
     Invoke-Checked mt.exe @('-nologo', '-manifest', $manifestPath, "-outputresource:$testBinary;#1")
+    Invoke-Checked $testBinary @('codex_provider::')
+    Invoke-Checked $testBinary @('provider_connections::')
+    Invoke-Checked $testBinary @('secrets::')
     Invoke-Checked $testBinary @('transcript_sources::')
     Invoke-Checked $testBinary @('screenshots::')
     Invoke-Checked $testBinary @('scientific_report::')

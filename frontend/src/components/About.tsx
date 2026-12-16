@@ -30,21 +30,7 @@ export function About() {
     };
 
     const handleCheckForUpdates = async () => {
-        setIsChecking(true);
-        try {
-            const info = await updateService.checkForUpdates(true);
-            setUpdateInfo(info);
-            if (info.available) {
-                setShowUpdateDialog(true);
-            } else {
-                toast.success('You are running the latest version');
-            }
-        } catch (error: any) {
-            console.error('Failed to check for updates:', error);
-            toast.error('Failed to check for updates: ' + (error.message || 'Unknown error'));
-        } finally {
-            setIsChecking(false);
-        }
+        await invoke('open_external_url', { url: 'https://github.com/ReidTPowell/3drc-meetily/releases' }).catch(() => toast.error('Could not open the releases page.'));
     };
 
     return (
@@ -63,7 +49,7 @@ export function About() {
                 {/* <h1 className="text-xl font-bold text-gray-900">Meetily</h1> */}
                 <span className="text-sm text-gray-500"> v{currentVersion}</span>
                 <p className="text-medium text-gray-600 mt-1">
-                    Real-time notes and summaries that never leave your machine.
+                    Recordings stay on your device. Meeting text and selected images are sent to the AI providers you enable.
                 </p>
                 <div className="mt-3">
                     <Button
@@ -81,7 +67,7 @@ export function About() {
                         ) : (
                             <>
                                 <CheckCircle2 className="h-3 w-3 mr-2" />
-                                Check for Updates
+                                3DRC Releases
                             </>
                         )}
                     </Button>
@@ -143,7 +129,7 @@ export function About() {
                     Built by Zackriya Solutions
                 </p>
             </div>
-            <AnalyticsConsentSwitch />
+            <p className="text-sm text-muted-foreground">Upstream usage analytics are disabled in this fork.</p>
 
             {/* Update Dialog */}
             <UpdateDialog
