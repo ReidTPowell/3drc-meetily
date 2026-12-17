@@ -13,7 +13,7 @@ use reqwest::Client;
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
 use crate::config::WHISPER_MODEL_CATALOG;
-use super::acceleration::{whisper_context_acceleration_for, WhisperCompiledBackend};
+use super::acceleration::{whisper_context_acceleration_for, WhisperCompiledBackend, AccelerationStatus, initialize_with_cpu_fallback};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ModelStatus {
@@ -69,6 +69,7 @@ pub struct WhisperEngine {
     models_dir: PathBuf,
     current_context: Arc<RwLock<Option<WhisperContext>>>,
     current_model: Arc<RwLock<Option<String>>>,
+    acceleration_status: RwLock<AccelerationStatus>,
     available_models: Arc<RwLock<HashMap<String, ModelInfo>>>,
     // A model remains active until its owning worker has completed cleanup.
     active_downloads: Arc<Mutex<HashMap<String, Arc<ActiveDownload>>>>,
@@ -180,6 +181,7 @@ impl WhisperEngine {
             models_dir,
             current_context: Arc::new(RwLock::new(None)),
             current_model: Arc::new(RwLock::new(None)),
+            acceleration_status: RwLock::new(AccelerationStatus::default()),
             available_models: Arc::new(RwLock::new(HashMap::new())),
             active_downloads: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(test)]
@@ -313,36 +315,42 @@ impl WhisperEngine {
                     hardware_profile.performance_tier,
                 );
 
-                let context_param = WhisperContextParameters {
-                    use_gpu: acceleration.use_gpu,
-                    gpu_device: acceleration.gpu_device,
-                    flash_attn: acceleration.flash_attn,
-                    ..Default::default()
-                };
+                let path = model_info.path.clone();
+                let (ctx, acceleration, device, fallback_reason) = tokio::task::spawn_blocking(move || -> Result<_> {
+                    let mut preferred = acceleration;
+                    let mut device = None;
+                    let mut fallback_reason = None;
+                    if std::env::var("MEETILY_FORCE_CPU").as_deref() == Ok("1") {
+                        preferred = preferred.cpu_fallback();
+                        fallback_reason = Some("CPU processing was explicitly requested.".to_string());
+                    } else {
+                        #[cfg(all(windows, feature = "vulkan"))]
+                        if preferred.compiled_backend == WhisperCompiledBackend::Vulkan {
+                            match super::acceleration::probe_vulkan_device() {
+                                Ok(Some(name)) => device = Some(name),
+                                Ok(None) => { preferred = preferred.cpu_fallback(); fallback_reason = Some("No compatible GPU is available; using CPU.".into()); },
+                                Err(reason) => { preferred = preferred.cpu_fallback(); fallback_reason = Some(reason); },
+                            }
+                        }
+                    }
+                    let (context, actual, fell_back) = initialize_with_cpu_fallback(preferred, |selected| {
+                        let parameters = WhisperContextParameters { use_gpu: selected.use_gpu, gpu_device: selected.gpu_device, flash_attn: selected.flash_attn, ..Default::default() };
+                        WhisperContext::new_with_params(&path.to_string_lossy(), parameters).map_err(|error| anyhow!("Whisper model initialization failed: {error}"))
+                    })?;
+                    if fell_back { device = None; fallback_reason = Some("GPU initialization failed; the model was loaded on CPU.".into()); }
+                    Ok((context, actual, device, fallback_reason))
+                }).await.map_err(|_| anyhow!("Whisper model loading worker failed"))??;
 
-                log::info!(
-                    "Whisper acceleration decision: compiled_backend={} runtime_detected_gpu={:?} use_gpu={} flash_attn={} gpu_device={}",
-                    acceleration.compiled_backend.as_str(),
-                    acceleration.runtime_detected_gpu,
-                    acceleration.use_gpu,
-                    acceleration.flash_attn,
-                    acceleration.gpu_device,
-                );
-
-                // PERFORMANCE: Suppress verbose C library logs during model loading
-                // This hides the excessive Metal/GGML initialization logs in release builds
-                let ctx = {
-                    // let _suppressor = crate::whisper_engine::StderrSuppressor::new();
-
-                    // Load whisper context with hardware-optimized parameters
-                    WhisperContext::new_with_params(&model_info.path.to_string_lossy(), context_param)
-                        .map_err(|e| anyhow!("Failed to load model {}: {}", model_name, e))?
-                    // Suppressor dropped here, stderr restored
-                };
+                log::info!("Whisper acceleration selected: compiled_backend={} use_gpu={} device={:?} fallback={:?}",
+                    acceleration.compiled_backend.as_str(), acceleration.use_gpu, device, fallback_reason);
 
                 // Update current context and model
                 *self.current_context.write().await = Some(ctx);
                 *self.current_model.write().await = Some(model_name.to_string());
+                *self.acceleration_status.write().await = AccelerationStatus {
+                    compiled_backend: acceleration.compiled_backend.as_str().into(), model_loaded: true,
+                    using_gpu: acceleration.use_gpu, device, description: acceleration.status_label().into(), fallback_reason,
+                };
 
                 // Enhanced acceleration status reporting
                 let acceleration_status = acceleration.status_label();
@@ -376,12 +384,17 @@ impl WhisperEngine {
 
         let mut model_name_guard = self.current_model.write().await;
         model_name_guard.take();
+        *self.acceleration_status.write().await = AccelerationStatus::default();
 
         unloaded
     }
 
     pub async fn get_current_model(&self) -> Option<String> {
         self.current_model.read().await.clone()
+    }
+
+    pub async fn get_acceleration_status(&self) -> AccelerationStatus {
+        self.acceleration_status.read().await.clone()
     }
     
     pub async fn is_model_loaded(&self) -> bool {

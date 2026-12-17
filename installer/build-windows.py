@@ -92,16 +92,29 @@ def ensure_same_source(build):
     # A dependency-warmed checkout can supply outputs only when runtime source is identical.
     if build == ROOT:
         return
-    for folder in ["frontend/src", "frontend/src-tauri/src", "frontend/src-tauri/build", "frontend/src-tauri/templates", "llama-helper/src"]:
+    for folder in ["frontend/src", "frontend/src-tauri/src", "frontend/src-tauri/build", "frontend/src-tauri/templates", "llama-helper/src", "vendor/whisper-rs-sys"]:
         for path in (ROOT / folder).rglob("*"):
             if path.is_file() and not path.is_symlink():
                 other = build / path.relative_to(ROOT)
                 if not other.is_file() or path.read_bytes().replace(b"\r\n", b"\n") != other.read_bytes().replace(b"\r\n", b"\n"):
                     raise RuntimeError(f"Build source differs: {path.relative_to(ROOT)}")
-    for name in ["Cargo.lock", "Cargo.toml", "llama-helper/Cargo.toml", "llama-helper/build.rs", "frontend/package.json", "frontend/pnpm-lock.yaml", "frontend/next.config.js", "frontend/src-tauri/Cargo.toml", "frontend/src-tauri/build.rs", "frontend/src-tauri/tauri.conf.json"]:
+    for name in ["Cargo.lock", "Cargo.toml", "llama-helper/Cargo.toml", "llama-helper/build.rs", "frontend/package.json", "frontend/pnpm-lock.yaml", "frontend/scripts/tauri-auto.js", "frontend/next.config.js", "frontend/src-tauri/Cargo.toml", "frontend/src-tauri/build.rs", "frontend/src-tauri/tauri.conf.json"]:
         a, b = ROOT / name, build / name
         if a.exists() and a.read_bytes().replace(b"\r\n", b"\n") != b.read_bytes().replace(b"\r\n", b"\n"):
             raise RuntimeError(f"Build configuration differs: {name}")
+
+def verify_optional_vulkan_loader(executable):
+    """Require the default GPU build without a mandatory Vulkan startup DLL."""
+    vswhere = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
+    vs = Path(subprocess.check_output([str(vswhere), "-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"], text=True).strip())
+    tools = sorted((vs / "VC/Tools/MSVC").glob("*/bin/Hostx64/x64/dumpbin.exe"))
+    if not tools:
+        raise RuntimeError("Cannot verify optional Vulkan linkage without the Visual C++ tools")
+    env = dict(os.environ, VSLANG="1033")
+    report = subprocess.check_output([str(tools[-1]), "/nologo", "/dependents", str(executable)], text=True, env=env)
+    startup, separator, delayed = report.partition("Image has the following delay load dependencies:")
+    if not separator or "vulkan-1.dll" not in delayed.lower() or "vulkan-1.dll" in startup.lower():
+        raise RuntimeError("Release must include Vulkan acceleration with delay-loaded Vulkan so CPU-only computers can start")
 
 def nsis_quote(path):
     value = str(path)
@@ -150,6 +163,7 @@ def main():
         payload.mkdir()
         native = build / "frontend/src-tauri"
         if not args.check_only:
+            verify_optional_vulkan_loader(build / "target/release/meetily.exe")
             verify_build_path_privacy(build / "target/release/meetily.exe")
             verify_build_path_privacy(native / "binaries/llama-helper-x86_64-pc-windows-msvc.exe")
         copy(build / "target/release/meetily.exe", payload, "meetily.exe")
@@ -162,6 +176,8 @@ def main():
             copy(template, payload, "templates/" + template.name)
         copy(ROOT / "LICENSE.md", payload, "LICENSE.txt")
         copy(ROOT / "installer/THIRD-PARTY-NOTICES.md", payload, "THIRD-PARTY-NOTICES.md")
+        copy(ROOT / "installer/licenses/ASH-LICENSE-MIT.txt", payload, "licenses/ASH-LICENSE-MIT.txt")
+        copy(ROOT / "vendor/whisper-rs-sys/whisper.cpp/LICENSE", payload, "licenses/WHISPER-LICENSE.txt")
 
         codex = cache / "codex.exe"
         if not codex.exists():

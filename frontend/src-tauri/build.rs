@@ -4,6 +4,13 @@ mod ffmpeg;
 mod onnxruntime;
 
 fn main() {
+    // A computer without a Vulkan loader must still be able to start and use
+    // CPU transcription. The runtime probe loads Vulkan only when available.
+    #[cfg(all(target_os = "windows", feature = "vulkan"))]
+    {
+        println!("cargo:rustc-link-arg=/DELAYLOAD:vulkan-1.dll");
+        println!("cargo:rustc-link-lib=delayimp");
+    }
     #[cfg(target_os = "windows")]
     println!("cargo:rustc-link-arg=/PDBALTPATH:meetily.pdb");
     // GPU Acceleration Detection and Build Guidance

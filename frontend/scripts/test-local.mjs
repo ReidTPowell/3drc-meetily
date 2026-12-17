@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 const cwd = fileURLToPath(new URL('..', import.meta.url));
 const suites = [
+  'tests/components/transcription-acceleration.test.tsx',
   'tests/components/provider-connections.test.tsx',
   'tests/components/transcript-source-settings.test.tsx',
   'tests/lib/conversation-folders.test.ts',

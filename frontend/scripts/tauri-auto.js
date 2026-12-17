@@ -3,7 +3,7 @@
  * Auto-detect GPU and run Tauri with appropriate features
  */
 
-const { execSync } = require('child_process');
+const { execSync, spawnSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -22,6 +22,9 @@ let feature = '';
 if (process.env.TAURI_GPU_FEATURE) {
   feature = process.env.TAURI_GPU_FEATURE;
   console.log(`🔧 Using forced GPU feature from environment: ${feature}`);
+} else if (os.platform() === 'win32') {
+  // Prefer any compatible Windows GPU, with CPU fallback at runtime.
+  feature = 'vulkan';
 } else {
   try {
     const result = execSync('node scripts/auto-detect-gpu.js', {
@@ -47,19 +50,13 @@ if (platform === 'linux' && feature === 'cuda') {
   env.CMAKE_POSITION_INDEPENDENT_CODE = 'ON';
 }
 
-// Build the tauri command
-let tauriCmd = `tauri ${command}`;
-if (feature && feature !== 'none') {
-  tauriCmd += ` -- --features ${feature}`;
-  console.log(`🚀 Running: tauri ${command} with features: ${feature}`);
-} else {
-  console.log(`🚀 Running: tauri ${command} (CPU-only mode)`);
-}
-console.log('');
-
-// Execute the command
-try {
-  execSync(tauriCmd, { stdio: 'inherit', env });
-} catch (err) {
-  process.exit(err.status || 1);
-}
+// Invoke the CLI without shell interpolation.
+const knownFeatures = new Set(['none', 'cuda', 'vulkan', 'metal', 'coreml', 'hipblas', 'openblas', 'openmp', '']);
+if (!knownFeatures.has(feature)) { console.error('Unsupported GPU feature.'); process.exit(1); }
+const args = [command, ...process.argv.slice(3)];
+if (feature && feature !== 'none') args.push('--features', feature);
+console.log(`Building with ${feature && feature !== 'none' ? feature : 'CPU'} support`);
+const cli = path.join(path.dirname(require.resolve('@tauri-apps/cli/package.json')), 'tauri.js');
+const result = spawnSync(process.execPath, [cli, ...args], { stdio: 'inherit', env });
+if (result.error) { console.error(result.error.message); process.exit(1); }
+process.exit(result.status ?? 1);

@@ -1,6 +1,8 @@
 param(
     [ValidateSet('Check', 'Test', 'Build', 'Dev')]
-    [string]$Action = 'Build'
+    [string]$Action = 'Build',
+    [ValidateSet('Auto', 'Vulkan', 'Cuda', 'Cpu')]
+    [string]$Acceleration = 'Auto'
 )
 $ErrorActionPreference = 'Stop'
 function Invoke-Checked([string]$Executable, [string[]]$Arguments) {
@@ -27,7 +29,18 @@ if (-not $env:LIBCLANG_PATH) {
     $clangCandidate = Join-Path (Split-Path -Parent $PSScriptRoot) 'build-tools\libclang\clang\native'
     if (Test-Path -LiteralPath (Join-Path $clangCandidate 'libclang.dll')) { $env:LIBCLANG_PATH = $clangCandidate }
 }
-$env:TAURI_GPU_FEATURE = 'none'
+$gpuFeature = if ($Acceleration -eq 'Cpu') { 'none' } elseif ($Acceleration -eq 'Auto') { 'vulkan' } else { $Acceleration.ToLowerInvariant() }
+$env:TAURI_GPU_FEATURE = $gpuFeature
+if ($gpuFeature -eq 'vulkan') {
+    if (-not $env:VULKAN_SDK) {
+        $portableVulkan = Join-Path (Split-Path -Parent $PSScriptRoot) 'build-tools\vulkan-auto\SDK'
+        if (Test-Path -LiteralPath (Join-Path $portableVulkan 'Bin\glslc.exe')) { $env:VULKAN_SDK = $portableVulkan }
+    }
+    if (-not $env:VULKAN_SDK -or -not (Test-Path -LiteralPath (Join-Path $env:VULKAN_SDK 'Bin\glslc.exe'))) {
+        throw 'Vulkan build tools are required. Set VULKAN_SDK to a Vulkan SDK. End users only need a GPU driver; CPU fallback does not require Vulkan.'
+    }
+    $env:PATH = "$(Join-Path $env:VULKAN_SDK 'Bin');$env:PATH"
+}
 $env:NEXT_TELEMETRY_DISABLED = '1'
 # Strip local user directory names from release compiler diagnostics and panic paths.
 if ($Action -eq 'Build') {
@@ -63,9 +76,13 @@ New-Item -ItemType Directory -Path 'frontend\src-tauri\binaries' -Force | Out-Nu
 Copy-Item -LiteralPath 'target\release\llama-helper.exe' -Destination "frontend\src-tauri\binaries\llama-helper-$hostTriple.exe"
 
 if ($Action -eq 'Check') {
-    Invoke-Checked cargo @('check', '-p', 'meetily', '--locked')
+    $checkArgs = @('check', '-p', 'meetily', '--locked')
+    if ($gpuFeature -ne 'none') { $checkArgs += @('--features', $gpuFeature) }
+    Invoke-Checked cargo $checkArgs
 } elseif ($Action -eq 'Test') {
-    $testMessages = Invoke-Checked cargo @('test', '-p', 'meetily', '--lib', '--no-run', '--locked', '--message-format=json') |
+    $testArgs = @('test', '-p', 'meetily', '--lib', '--no-run', '--locked', '--message-format=json')
+    if ($gpuFeature -ne 'none') { $testArgs += @('--features', $gpuFeature) }
+    $testMessages = Invoke-Checked cargo $testArgs |
         ForEach-Object { try { $buildMessage = $_ | ConvertFrom-Json; if ($buildMessage.reason -eq "compiler-message" -and $buildMessage.message.level -eq "error") { Write-Host $buildMessage.message.rendered }; $buildMessage } catch { } }
     $testBinary = ($testMessages | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.executable } | Select-Object -Last 1).executable
     if (-not $testBinary) { throw 'Cargo did not report a native test executable.' }
@@ -75,6 +92,7 @@ if ($Action -eq 'Check') {
     $manifestPath = Join-Path $PSScriptRoot 'frontend\tests\fixtures\native-tests.manifest'
     Invoke-Checked mt.exe @('-nologo', '-manifest', $manifestPath, "-outputresource:$testBinary;#1")
     Invoke-Checked $testBinary @('codex_provider::')
+    Invoke-Checked $testBinary @('whisper_engine::acceleration::')
     Invoke-Checked $testBinary @('provider_connections::')
     Invoke-Checked $testBinary @('secrets::')
     Invoke-Checked $testBinary @('transcript_sources::')

@@ -1,5 +1,9 @@
 # GPU Acceleration Guide
 
+For the 3DRC Windows installer, see [automatic GPU preference and CPU fallback](3DRC-WINDOWS.md#transcription-acceleration).
+Its default local Whisper build uses Vulkan, including on NVIDIA. The manual
+CUDA and other-platform instructions below describe alternative developer builds.
+
 Meetily supports GPU acceleration for transcription, which can significantly improve performance. This guide provides detailed information on how to set up and configure GPU acceleration for your system.
 
 ## Supported Backends

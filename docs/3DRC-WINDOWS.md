@@ -29,11 +29,27 @@ shortcuts. Meetings, recordings, settings, downloaded models, and unknown files
 placed inside the program folder are preserved. No personal profile is packaged.
 Updates are installed from this fork's releases; upstream automatic updates are disabled.
 
+## Transcription acceleration
+
+Starting with 0.5.1-3drc.3, the standard Windows installer prefers GPU processing
+for local Whisper transcription. It uses Vulkan on compatible NVIDIA, AMD and
+Intel GPUs, and automatically uses CPU when the loader, driver or a compatible
+GPU is unavailable. Returned GPU model-initialization errors also retry on CPU.
+No CUDA toolkit, Vulkan SDK or graphics-driver installer is bundled or required
+for CPU fallback. A compatible graphics driver supplies Vulkan for GPU use.
+
+Settings > Transcription shows the actual backend and GPU after the model loads.
+Before loading, it shows the GPU preference rather than claiming GPU use.
+Whisper uses one GPU, not all GPUs in a multi-GPU system. Parakeet still uses its
+separate CPU ONNX runtime; cloud transcription and summary providers run remotely.
+
 ## Build the installer
 
 Follow the root README's source-build prerequisites, then run:
 
 ```powershell
+# Developers: use an installed Vulkan SDK, or prepare pinned build tools locally.
+.\scripts\prepare-vulkan.ps1
 .\build-local.ps1 -Action Test
 .\build-local.ps1 -Action Build
 python installer/build-windows.py
@@ -45,6 +61,9 @@ prerequisites, stages an explicit file allowlist, and produces setup,
 Its verified download cache is in the sibling `build-tools` directory.
 Debug symbols, app data, settings, recordings, logs, and private maintenance
 jobs are excluded. Release compiler paths are remapped to remove user names.
+The packaging guard requires Vulkan in the PE delay-load table, keeping it
+optional at application startup. `-Acceleration Cpu` is available for local
+development; the standard release installer is built with `Auto`/Vulkan.
 
 For automated validation, `/S /QA /D=<isolated folder>` installs silently without
 normal shortcuts or Installed apps registration. The QA marker makes its

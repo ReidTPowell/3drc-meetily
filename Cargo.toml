@@ -4,6 +4,10 @@ members = [
     "frontend/src-tauri",
     "llama-helper"
 ]
+exclude = ["vendor/whisper-rs-sys"]
+
+[patch.crates-io]
+whisper-rs-sys = { path = "vendor/whisper-rs-sys" }
 
 # Shared workspace settings
 [workspace.package]

@@ -10,6 +10,12 @@ pub static WHISPER_ENGINE: Mutex<Option<Arc<WhisperEngine>>> = Mutex::new(None);
 // Global models directory path (set during app initialization)
 static MODELS_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+#[command]
+pub async fn whisper_get_acceleration_status() -> super::acceleration::AccelerationStatus {
+    let engine = WHISPER_ENGINE.lock().unwrap().as_ref().cloned();
+    if let Some(engine) = engine { engine.get_acceleration_status().await } else { Default::default() }
+}
+
 /// Initialize the models directory path using app_data_dir
 /// This should be called during app setup before whisper_init
 pub fn set_models_directory<R: Runtime>(app: &AppHandle<R>) {

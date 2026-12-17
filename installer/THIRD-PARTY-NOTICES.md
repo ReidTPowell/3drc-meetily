@@ -31,3 +31,9 @@ The payload manifest records every installed payload file and its SHA-256.
 The frontend and native dependency versions are recorded in pnpm-lock.yaml and
 Cargo.lock in the release source. These components retain their original licenses.
 Optional transcription models are downloaded by the app, not included as user data.
+
+## Vulkan device detection
+
+The Windows GPU build includes Ash (Vulkan bindings), under the MIT license.
+See `licenses/ASH-LICENSE-MIT.txt`. Vulkan drivers are supplied by the user's
+graphics vendor; no graphics driver or SDK is installed by 3DRC Meetily.

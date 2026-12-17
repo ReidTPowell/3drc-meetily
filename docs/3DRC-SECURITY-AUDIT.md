@@ -5,6 +5,51 @@ current fork source, its inherited Git history, connection handling, and the
 installer payload. This is a targeted review, not a penetration test or a claim
 that all dependencies are free of vulnerabilities.
 
+## December 17 GPU follow-up (0.5.1-3drc.3)
+
+The standard Windows Whisper build now prefers Vulkan GPU processing and falls
+back to CPU when no compatible GPU, loader or driver is available. GPU context
+initialization errors returned to Rust retry on CPU. Vulkan is delay-loaded;
+packaging rejects a build that makes its loader a mandatory startup dependency.
+The app reports the backend actually loaded, rather than inferring GPU use from
+the graphics-card name. Parakeet remains on its separate CPU ONNX runtime.
+
+Ash 0.38 adds dynamically loaded Vulkan discovery. The existing whisper-rs-sys
+0.11.1 build inputs are vendored with upstream licenses and revision metadata.
+A narrow native patch makes backend registration return an empty GPU catalog
+when Vulkan initialization fails, instead of aborting or throwing across Rust
+FFI even for a CPU context. See [the patch notes](../vendor/WHISPER-PATCH.md).
+This does not recover every driver-level failure during GPU inference.
+
+Validation on an RTX A6000 used the selected large-v3-turbo model and locally
+generated synthetic speech. Separate processes successfully transcribed with
+GPU enabled, with all GPUs hidden, and with the Vulkan driver unavailable via
+per-process loader settings. The tests did not uninstall or alter the system
+driver. The GPU run loaded 1.6 GB of model buffers on Vulkan0 and completed the
+model-load/transcription check in about six seconds. This is a smoke test,
+not a general performance benchmark. The original fallback tests caught a
+native missing-driver crash; the patched build passed the same test.
+
+All 44 frontend tests and 60 native checks passed, including the three hardware
+and fallback cases. Build tools can be prepared from checksum-pinned public
+Shaderc/Khronos sources in a local cache. No SDK or graphics driver is installed
+on end users' computers. No private speech was used in these checks. Existing
+dependency findings and unsigned-preview limitations remain applicable; this
+follow-up is not a full new dependency audit.
+
+The GPU installer also passed isolated install/uninstall validation, with all
+51 payload hashes matching and an unrelated sentinel preserved. The installed
+GPU app starts with its bundled frontend. Exact saved-credential comparisons
+passed for 1,036 source files and the extracted payload; Gitleaks found no leaks.
+The existing library's transcript rows and summary results were unchanged by
+installation, and a private database backup was retained.
+
+Related upstream work was checked: [PR 709](https://github.com/Zackriya-Solutions/meetily/pull/709)
+adds CUDA/Parakeet support, while [issue 975](https://github.com/Zackriya-Solutions/meetily/issues/975)
+reports Linux Vulkan/CPU fallback problems. This Windows update retains the
+selected Whisper model and adds a universal Vulkan preference with tested CPU
+fallback, rather than adopting the separate Parakeet/CUDA implementation.
+
 ## December 17 provider follow-up (0.5.1-3drc.2)
 
 The Windows connection update requests non-streamed JSON explicitly, including
