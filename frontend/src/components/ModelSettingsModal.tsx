@@ -30,6 +30,7 @@ import {
 import { cn, isOllamaNotInstalledError } from '@/lib/utils';
 import { toast } from 'sonner';
 import { ProviderConnections } from './ProviderConnections';
+import { ConnectionModelPicker } from './ConnectionModelPicker';
 
 export interface ModelConfig {
   provider: 'ollama' | 'groq' | 'claude' | 'openai' | 'openrouter' | 'builtin-ai' | 'custom-openai' | 'openai-codex';
@@ -898,7 +899,8 @@ export function ModelSettingsModal({
               </SelectContent>
             </Select>
 
-            {modelConfig.provider !== 'builtin-ai' && modelConfig.provider !== 'custom-openai' && (
+            {modelConfig.provider === 'openai-codex' && <ConnectionModelPicker id="advanced-codex-model" label="Codex model" codex value={modelConfig.model} onChange={model => setModelConfig((previous: ModelConfig) => ({ ...previous, model }))} />}
+            {modelConfig.provider !== 'builtin-ai' && modelConfig.provider !== 'custom-openai' && modelConfig.provider !== 'openai-codex' && (
               <Popover open={modelComboboxOpen} onOpenChange={setModelComboboxOpen} modal={true}>
                 <PopoverTrigger asChild>
                   <Button
@@ -976,13 +978,13 @@ export function ModelSettingsModal({
             </div>
 
             <div>
-              <Label htmlFor="custom-model">Model Name *</Label>
-              <Input
+              <ConnectionModelPicker
                 id="custom-model"
+                label="Model *"
                 value={customOpenAIModel}
-                onChange={(e) => setCustomOpenAIModel(e.target.value)}
-                placeholder="gpt-4, llama-3-70b, etc."
-                className="mt-1"
+                onChange={setCustomOpenAIModel}
+                endpoint={customOpenAIEndpoint}
+                apiKey={customOpenAIApiKey}
               />
               <p className="text-xs text-muted-foreground mt-1">
                 Model identifier to use for requests

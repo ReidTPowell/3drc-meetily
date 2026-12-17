@@ -1316,8 +1316,8 @@ pub async fn api_test_custom_openai_connection<R: Runtime>(
     let url = format!("{}/chat/completions", endpoint.trim_end_matches('/'));
     let test_request = serde_json::json!({
         "model": model,
-        "messages": [{"role": "user", "content": "Hi"}],
-        "max_tokens": 5
+        "messages": [{"role": "user", "content": "Reply with the single word OK."}],
+        "stream": false
     });
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
@@ -1391,7 +1391,7 @@ pub async fn api_test_custom_openai_connection<R: Runtime>(
                     endpoint_origin,
                     status
                 );
-                Err(format!("Connection failed with status {}. Check the API key, model access and provider usage allowance.", status))
+                Err(crate::provider_connections::connection_http_error(status))
             }
         }
         Err(error) => {

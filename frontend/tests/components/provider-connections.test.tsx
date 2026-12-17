@@ -8,6 +8,8 @@ const invoke = mock(async (command: string, _args?: unknown): Promise<any> => {
   if (command === 'provider_connections') return [{ id: 'tamu-gateway', config: gateway }];
   if (command === 'codex_connection_status') return { installed: true, signedIn, message: signedIn ? 'Signed in' : 'Sign in' };
   if (command === 'codex_sign_in') signedIn = true;
+  if (command === 'codex_list_models') return [{ id: 'account-model', name: 'Account model' }];
+  if (command === 'list_connection_models') return [{ id: (_args as any).preset === 'tamu-chat' ? 'protected.gpt-4.1' : 'gpt-4.1', name: 'GPT 4.1' }];
 });
 const emit = mock(async () => {});
 mock.module('@tauri-apps/api/core', () => ({ invoke }));
@@ -24,7 +26,7 @@ test('TAMU presets retain separate credentials and activate the chosen model', a
   await render();
   await click('TAMU AI Chat');
   expect(renderer.root.findByProps({ id: 'preset-key' }).props.value).toBe('');
-  await act(async () => { renderer.root.findByProps({ id: 'preset-key' }).props.onChange({ target: { value: 'synthetic-chat-key' } }); renderer.root.findByProps({ id: 'preset-model' }).props.onChange({ target: { value: 'chat-model' } }); });
+  await act(async () => { renderer.root.findByProps({ id: 'preset-key' }).props.onChange({ target: { value: 'synthetic-chat-key' } }); renderer.root.findByType('select').props.onChange({ target: { value: 'chat-model' } }); });
   await click('TAMU Gateway');
   expect(renderer.root.findByProps({ id: 'preset-key' }).props.value).toBe('synthetic-gateway-key');
   await click('TAMU AI Chat');
@@ -40,4 +42,31 @@ test('Codex requires sign-in and never receives the TAMU key', async () => {
   expect(invoke).toHaveBeenCalledWith('codex_sign_in');
   const saved = invoke.mock.calls.find(call => call[0] === 'api_save_model_config')![1] as any;
   expect(saved.provider).toBe('openai-codex'); expect(saved.apiKey).toBeNull(); expect(saved.model).toBe('default');
+});
+
+test('successful browser sign-in activates Codex and supports a backend test', async () => {
+  await render(); await click('OpenAI Codex'); await click('Sign in with ChatGPT');
+  expect(setModelConfig.mock.calls[0][0].provider).toBe('openai-codex');
+  await click('Test Codex connection');
+  expect(invoke).toHaveBeenCalledWith('codex_test_connection', { model: 'default' });
+});
+
+test('dropdowns load the selected connection catalog and preserve exact model IDs', async () => {
+  await render();
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 650)); });
+  expect(invoke).toHaveBeenCalledWith('list_connection_models', { endpoint: gateway.endpoint, apiKey: gateway.apiKey, preset: 'tamu-gateway' });
+  expect(renderer.root.findAllByType('option').some(option => option.props.value === 'gpt-4.1')).toBe(true);
+  await click('TAMU AI Chat');
+  await act(async () => { renderer.root.findByProps({ id: 'preset-key' }).props.onChange({ target: { value: 'synthetic-chat-key' } }); });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 650)); });
+  expect(invoke).toHaveBeenCalledWith('list_connection_models', { endpoint: 'https://chat-api.tamu.ai/openai', apiKey: 'synthetic-chat-key', preset: 'tamu-chat' });
+  expect(renderer.root.findAllByType('option').some(option => option.props.value === 'gpt-4.1')).toBe(false);
+  await act(async () => { renderer.root.findByType('select').props.onChange({ target: { value: 'protected.gpt-4.1' } }); });
+  await click('Use TAMU AI Chat');
+  expect(setModelConfig.mock.calls[0][0].model).toBe('protected.gpt-4.1');
+  await click('OpenAI Codex');
+  await click('Sign in with ChatGPT');
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 650)); });
+  expect(invoke).toHaveBeenCalledWith('codex_list_models');
+  expect(renderer.root.findAllByType('option').some(option => option.props.value === 'account-model')).toBe(true);
 });

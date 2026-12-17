@@ -5,6 +5,40 @@ current fork source, its inherited Git history, connection handling, and the
 installer payload. This is a targeted review, not a penetration test or a claim
 that all dependencies are free of vulnerabilities.
 
+## December 17 provider follow-up (0.5.1-3drc.2)
+
+The Windows connection update requests non-streamed JSON explicitly, including
+image-analysis calls, because TAMU AI Chat defaults to SSE. Provider dropdowns
+load model IDs from the configured endpoint or the official Codex CLI model
+catalog. Model discovery does not follow HTTP redirects, returns only model
+names/IDs, limits response size, and validates the host for TAMU presets. Saved
+credentials remain separate and protected as described below.
+
+After the user completed browser sign-in, native authenticated tests verified
+model discovery and a complete synthetic response for TAMU AI Chat, TAMU Gateway,
+and Codex on Windows. No meeting material was used. Sign-in now activates Codex;
+a separate synthetic connection test distinguishes authentication from a working
+summary backend. Coding tools, Code Mode, plugins and connectors are disabled
+for Codex summary requests. Account permissions and quotas still apply.
+
+All 41 frontend regression tests passed. Focused native connection, credential,
+LLM-client and screenshot tests passed, including the opt-in authenticated
+smoke test. Gitleaks found no leaks in the updated source. Dependency versions
+were not changed, so the inherited findings below remain unresolved. The release
+remains unsigned and is intended as a community preview.
+
+The updated installer passed isolated install/uninstall validation, all 49
+payload hashes matched, and uninstall preserved an unrelated sentinel file.
+Exact comparisons against locally saved credentials found no matches in 622
+source files or 52 extracted installer/test files. No credential values were
+printed. These checks supplement the December 16 review; they are not a new
+full dependency audit or penetration test.
+
+Related upstream work was checked: [PR 935](https://github.com/Zackriya-Solutions/meetily/pull/935)
+adds separate macOS ChatGPT-plan support; [issue 346](https://github.com/Zackriya-Solutions/meetily/issues/346)
+concerns model-choice preservation. This update fixes this Windows fork's existing
+provider flow and adds per-connection model catalogs; it is not an upstream PR.
+
 ## Private data and publication
 
 - Reviewed 613 historical commits and 3,128 Git blob objects. Exact comparisons

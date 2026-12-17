@@ -35,6 +35,9 @@ pub struct ChatMessage {
 pub struct ChatRequest {
     pub model: String,
     pub messages: Vec<ChatMessage>,
+    // Some compatible providers default to SSE when omitted. This client parses
+    // one JSON completion, so always negotiate that response shape explicitly.
+    pub stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -63,6 +66,7 @@ pub fn build_openai_compat_chat_body(
 
     serde_json::json!(ChatRequest {
         model: model_name.to_string(),
+        stream: false,
         messages: vec![
             ChatMessage {
                 role: "system".to_string(),
@@ -611,6 +615,7 @@ mod tests {
             LLMProvider::OpenRouter,
             LLMProvider::CustomOpenAI,
         ] {
+            assert_eq!(build_openai_compat_chat_body(&provider, "model", "sys", "user", None, None, None)["stream"], false);
             assert!(build_openai_compat_chat_body(&provider, "model", "sys", "user", None, None, None)
                 .get("reasoning_effort")
                 .is_none());

@@ -10,7 +10,7 @@ SetCompressor /SOLID zlib
 !ifdef SIGN_COMMAND
 !uninstfinalize '${SIGN_COMMAND}' = 0
 !endif
-VIProductVersion "0.5.1.1"
+VIProductVersion "0.5.1.2"
 VIAddVersionKey "ProductName" "3DRC Meetily"
 VIAddVersionKey "FileDescription" "3DRC Meetily Windows installer"
 VIAddVersionKey "FileVersion" "${VERSION}"

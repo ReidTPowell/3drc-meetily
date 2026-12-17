@@ -8,6 +8,7 @@ import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { Label } from './ui/label';
 import type { ModelConfig } from '@/services/configService';
+import { ConnectionModelPicker } from './ConnectionModelPicker';
 
 type Preset = 'tamu-gateway' | 'tamu-chat' | 'openai-codex';
 type Connection = { endpoint: string; apiKey: string | null; model: string; maxTokens: number | null; temperature: number | null; topP: number | null };
@@ -23,9 +24,19 @@ export function ProviderConnections({ modelConfig, setModelConfig }: { modelConf
   const [codexModel, setCodexModel] = useState('default');
   const [status, setStatus] = useState<{ installed: boolean; signedIn: boolean; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState('');
   const refreshCodex = async () => setStatus(await invoke('codex_connection_status'));
+  useEffect(() => {
+    if (selected !== 'openai-codex') return;
+    const refresh = () => { refreshCodex().catch(() => {}); };
+    refresh();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', refresh);
+      return () => window.removeEventListener('focus', refresh);
+    }
+  }, [selected]);
   useEffect(() => {
     invoke<{ id: string; config: Connection }[]>('provider_connections').then(saved => {
       setConnections(previous => {
@@ -47,7 +58,7 @@ export function ProviderConnections({ modelConfig, setModelConfig }: { modelConf
     if (selected !== 'openai-codex') setConnections(previous => ({ ...previous, [selected]: { ...previous[selected], ...value } }));
   };
   const open = (url: string) => invoke('open_external_url', { url }).catch(() => toast.error('Could not open your browser.'));
-  const useConnection = async () => {
+  const activateConnection = async () => {
     setBusy(true); setError('');
     try {
       let next: ModelConfig;
@@ -70,16 +81,16 @@ export function ProviderConnections({ modelConfig, setModelConfig }: { modelConf
     finally { setBusy(false); }
   };
   const signIn = async () => {
-    setBusy(true); setError('');
-    try { await invoke('codex_sign_in'); await refreshCodex(); }
+    setBusy(true); setSigningIn(true); setError('');
+    try { await invoke('codex_sign_in'); await refreshCodex(); await activateConnection(); }
     catch (error) { setError(String(error)); }
-    finally { setBusy(false); }
+    finally { setBusy(false); setSigningIn(false); }
   };
   const test = async () => {
-    if (!connection) return;
     setBusy(true); setError('');
     try {
-      await invoke('api_test_custom_openai_connection', { endpoint: connection.endpoint, apiKey: connection.apiKey, model: connection.model });
+      if (connection) await invoke('api_test_custom_openai_connection', { endpoint: connection.endpoint.trim(), apiKey: connection.apiKey?.trim() || null, model: connection.model.trim() });
+      else await invoke('codex_test_connection', { model: codexModel.trim() || 'default' });
       toast.success('Connection verified');
     } catch (error) { setError(String(error)); }
     finally { setBusy(false); }
@@ -93,7 +104,8 @@ export function ProviderConnections({ modelConfig, setModelConfig }: { modelConf
     {connection ? <>
       <Label htmlFor="preset-endpoint">API base URL</Label><Input id="preset-endpoint" value={connection.endpoint} disabled={busy || !loaded} onChange={e => update({ endpoint: e.target.value })} />
       <Label htmlFor="preset-key">API key</Label><Input id="preset-key" type="password" autoComplete="off" value={connection.apiKey || ''} disabled={busy || !loaded} onChange={e => update({ apiKey: e.target.value })} />
-      <Label htmlFor="preset-model">Model ID</Label><Input id="preset-model" placeholder="Exact model ID from your provider" value={connection.model} disabled={busy || !loaded} onChange={e => update({ model: e.target.value })} />
+      <ConnectionModelPicker id="preset-model" label="Model" value={connection.model} onChange={model => update({ model })} endpoint={connection.endpoint} apiKey={connection.apiKey} preset={selected} enabled={loaded && !!connection.apiKey?.trim()} disabled={busy} />
+      {!connection.apiKey?.trim() && <p className="text-xs text-muted-foreground">Enter your API key to load the available models.</p>}
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" disabled={busy} onClick={() => open(selected === 'tamu-chat' ? 'https://chat.tamu.ai' : 'https://docs.tamus.ai')}>{selected === 'tamu-chat' ? 'Open TAMU sign-in' : 'Gateway setup'}</Button>
         <Button type="button" variant="outline" disabled={busy} onClick={() => open(selected === 'tamu-chat' ? 'https://docs.tamus.ai/docs/prod/api-tool/api-docs' : 'https://docs.tamus.ai')}>API key instructions</Button>
@@ -102,12 +114,12 @@ export function ProviderConnections({ modelConfig, setModelConfig }: { modelConf
       <p className="text-xs text-muted-foreground">{selected === 'tamu-chat' ? 'Sign in to TAMU in your browser, create an API key, and paste it here once. Browser sign-in alone does not authenticate API calls.' : 'Follow your institution?s Gateway setup, including its Cloudflare/WARP connection if required. Enter the key or account identifier specified by that setup.'} Saved credentials are protected by your Windows account.</p>
     </> : <>
       <p className="text-sm">{status?.message || 'Checking Codex…'}</p>
-      <div className="flex flex-wrap gap-2"><Button type="button" disabled={busy || !status?.installed} onClick={signIn}>{busy ? 'Complete sign-in in your browser…' : 'Sign in with ChatGPT'}</Button><Button type="button" variant="outline" disabled={busy} onClick={() => refreshCodex().catch(error => setError(String(error)))}>Refresh status</Button>{status?.signedIn && <Button type="button" variant="outline" disabled={busy} onClick={async () => { setBusy(true); try { await invoke('codex_sign_out'); await refreshCodex(); } catch (error) { setError(String(error)); } finally { setBusy(false); } }}>Sign out</Button>}</div>
-      <Label htmlFor="codex-model">Codex model</Label><Input id="codex-model" value={codexModel} disabled={busy} onChange={e => setCodexModel(e.target.value)} />
-      <p className="text-xs text-muted-foreground">Use “default” for the model offered by your Codex account, or enter an available model ID. Usage follows that account’s limits. Meetily uses a separate sign-in and sends the meeting text for summarization with coding tools disabled.</p>
+      <div className="flex flex-wrap gap-2"><Button type="button" disabled={busy || !status?.installed} onClick={signIn}>{signingIn ? 'Complete sign-in in your browser…' : 'Sign in with ChatGPT'}</Button><Button type="button" variant="outline" disabled={busy} onClick={() => refreshCodex().catch(error => setError(String(error)))}>Refresh status</Button><Button type="button" variant="outline" disabled={busy || !status?.signedIn} onClick={test}>Test Codex connection</Button>{status?.signedIn && <Button type="button" variant="outline" disabled={busy} onClick={async () => { setBusy(true); try { await invoke('codex_sign_out'); await refreshCodex(); } catch (error) { setError(String(error)); } finally { setBusy(false); } }}>Sign out</Button>}</div>
+      <ConnectionModelPicker id="codex-model" label="Codex model" value={codexModel} onChange={setCodexModel} codex enabled={!!status?.signedIn} disabled={busy} />
+      <p className="text-xs text-muted-foreground">Signing in activates Codex for summaries. Choose Account default or a model available to your account. Test Codex connection verifies a complete backend response. Usage follows your account’s limits; coding tools are disabled.</p>
     </>}
     <p className="text-xs text-muted-foreground">Scientific image analysis uses the connection separately approved in Image Analysis settings. Review that destination when changing providers.</p>
     {error && <p role="alert" className="text-sm text-destructive break-words">{error}</p>}
-    <Button type="button" onClick={useConnection} disabled={busy || !loaded}>Use {names[selected]}</Button>
+    <Button type="button" onClick={activateConnection} disabled={busy || !loaded}>Use {names[selected]}</Button>
   </section>;
 }

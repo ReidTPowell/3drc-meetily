@@ -246,7 +246,7 @@ async fn chat(
     } else {
         content
     };
-    let body = serde_json::json!({"model":model,"max_tokens":4096,"temperature":0,"response_format":{"type":"json_object"},"messages":[{"role":"system","content":system},{"role":"user","content":content}]});
+    let body = serde_json::json!({"model":model,"stream":false,"max_tokens":4096,"temperature":0,"response_format":{"type":"json_object"},"messages":[{"role":"system","content":system},{"role":"user","content":content}]});
     let response = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err("Summary generation was cancelled".into()),
