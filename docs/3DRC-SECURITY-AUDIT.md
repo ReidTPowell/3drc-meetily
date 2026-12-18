@@ -5,6 +5,57 @@ current fork source, its inherited Git history, connection handling, and the
 installer payload. This is a targeted review, not a penetration test or a claim
 that all dependencies are free of vulnerabilities.
 
+## December 18 scientific-summary follow-up (0.5.1-3drc.4)
+
+A synthetic request reproduced HTTP 400 with the selected GPT-6.1-Sol model
+through TAMU Gateway: its error identified the saved temperature parameter.
+The same authenticated connection accepted a compatible request. Summary
+requests now use completion-token limits and omit unsupported sampling controls
+for known newer OpenAI reasoning families. Unknown aliases can negotiate only
+explicitly rejected optional parameters, at most three retries, against the same
+endpoint and model. Authentication, allowance and arbitrary HTTP errors are not
+retried by this compatibility path. Error messages distinguish request format,
+context limits, model access, authentication and rate limits without displaying
+provider response bodies or private source text. Saved settings are preserved.
+
+Scientific heading recognition accepts ordinary punctuation variants, retains
+numbered subheadings within their parent section, and ignores code fences.
+An incomplete scientific report gets one source-grounded structural repair,
+using the original transcript, approved visual evidence and required headings.
+The repair must pass the same completeness guard. Truncated completions still
+fail; incomplete output cannot replace a saved report. The error now describes
+preservation accurately even when there was no previous report.
+
+All 54 targeted native checks passed, including mocked HTTP parameter retries,
+repair success and failure, cancellation, heading parsing and save arbitration.
+A separate opt-in live test used the production scientific processor with the
+selected Gateway GPT-6.1-Sol model and synthetic material. It returned all nine
+sections and retained the checked sample count, owner and deadline. No private
+meeting content was used for that validation. No dependencies, authentication
+storage, screenshot destinations or GPU execution paths were changed.
+
+All 44 local frontend regression tests passed. The optimized Windows build and
+installer source/payload guards passed. An isolated install/uninstall verified
+all 51 payload hashes and preserved an unrelated sentinel. Exact comparisons
+against saved credentials passed for 1,036 source files and 54 extracted/test
+files. Gitleaks found no source leaks. Private test reports, logs, databases and
+credentials are excluded from publication. These targeted checks do not replace
+the inherited dependency review below.
+
+The final installer was installed in place and all 51 installed payload hashes
+matched. The app relaunched with its bundled frontend and preserved the selected
+Gateway model. A normal desktop retry of a previously failed meeting completed
+and saved all nine scientific sections. That private report was checked locally
+and was not published. All 114 previously completed reports and every original
+transcript row still matched the private pre-update backup.
+
+Related upstream work: [issue 364](https://github.com/Zackriya-Solutions/meetily/issues/364)
+and [PR 577](https://github.com/Zackriya-Solutions/meetily/pull/577) cover newer
+OpenAI token and sampling compatibility. This is a focused fix to this fork's
+existing Windows implementation plus its scientific-report validation. No
+upstream PR, issue or comment was posted. The inherited dependency findings and
+unsigned-preview limitations below still apply.
+
 ## December 17 GPU follow-up (0.5.1-3drc.3)
 
 The standard Windows Whisper build now prefers Vulkan GPU processing and falls

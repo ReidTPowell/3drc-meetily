@@ -3854,7 +3854,7 @@ dependencies = [
 
 [[package]]
 name = "meetily"
-version = "0.5.1-3drc.3"
+version = "0.5.1-3drc.4"
 dependencies = [
  "anyhow",
  "ash",

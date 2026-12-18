@@ -75,20 +75,19 @@ pub async fn prepare<R: tauri::Runtime>(
     })
 }
 
+pub(crate) fn validate_sections(generated: &str) -> Result<(), String> {
+    let sections = split_sections(generated);
+    let missing: Vec<_> = SECTIONS.iter().zip(sections.iter()).take(8)
+        .filter(|(_, body)| body.trim().is_empty()).map(|(title, _)| *title).collect();
+    if !missing.is_empty() {
+        return Err(format!("The scientific report is incomplete (missing {}). No incomplete report was saved; any existing report is unchanged. Retry with a compatible model and sufficient output tokens.", missing.join(", ")));
+    }
+    Ok(())
+}
+
 impl ScientificContext {
     pub fn validate_generated(&self, generated: &str) -> Result<(), String> {
-        let sections = split_sections(generated);
-        let missing: Vec<_> = SECTIONS
-            .iter()
-            .zip(sections.iter())
-            .take(8)
-            .filter(|(_, body)| body.trim().is_empty())
-            .map(|(title, _)| *title)
-            .collect();
-        if !missing.is_empty() {
-            return Err(format!("The scientific report is incomplete (missing {}). The previous report was retained. Retry with a compatible model and sufficient output tokens.",missing.join(", ")));
-        }
-        Ok(())
+        validate_sections(generated)
     }
     pub fn enrich_prompt(&self, user_context: &str) -> String {
         let payload = serde_json::json!({
@@ -326,36 +325,48 @@ pub async fn scientific_export_report<R: tauri::Runtime>(
 }
 
 fn split_sections(markdown: &str) -> Vec<String> {
+    // Identify the report's heading depth before assigning bodies. A nested
+    // "### 1. Assay rationale" is content, not a new Executive Summary.
+    let number = Regex::new(r"^0?([1-9])(?:[.):\-\u{2013}\u{2014}]\s*|\s+)(.+)$").unwrap();
+    let normalize = |s: &str| s.chars().filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase).collect::<String>();
+    let mut in_fence = false;
+    let candidates: Vec<_> = markdown.lines().map(|line| {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") { in_fence = !in_fence; }
+        if in_fence { return (0, None, None, false); }
+        let depth = trimmed.chars().take_while(|&c| c == '#').count();
+        let heading = depth > 0 && depth <= 6 && trimmed.as_bytes().get(depth) == Some(&b' ');
+        let stripped = if heading { trimmed[depth..].trim() } else { trimmed };
+        let stripped = stripped.trim_end_matches('#').trim().trim_matches('*').trim();
+        let numbered = number.captures(stripped);
+        let title = numbered.as_ref().map(|c| c.get(2).unwrap().as_str()).unwrap_or(stripped);
+        let named = SECTIONS.iter().position(|s| normalize(title) == normalize(s.split_once(". ").unwrap().1));
+        let index = named.or_else(|| numbered.as_ref().map(|c| c[1].parse::<usize>().unwrap() - 1));
+        (if heading { depth } else { 0 }, named, index,
+            trimmed.starts_with("**") && trimmed.ends_with("**"))
+    }).collect();
+    let has_named_sections = candidates.iter().any(|(_, named, _, _)| named.is_some());
+    let main_depth = candidates.iter().filter(|(depth, named, index, _)| {
+        *depth > 0 && if has_named_sections { named.is_some() } else { index.is_some() }
+    })
+        .map(|(depth, _, _, _)| *depth).min();
     let mut result = vec![String::new(); 9];
     let mut current = None;
     let mut preamble = String::new();
-    let number = Regex::new(r"^0?([1-9])[.)]\s+").unwrap();
-    for line in markdown.lines() {
-        let stripped = line
-            .trim()
-            .trim_start_matches('#')
-            .trim()
-            .trim_matches('*')
-            .trim();
-        let is_heading = line.trim_start().starts_with('#') || line.trim().starts_with("**");
-        let recognized = if is_heading {
-            number
-                .captures(stripped)
-                .map(|c| c[1].parse::<usize>().unwrap() - 1)
-        } else {
-            None
+    let mut fenced = false;
+    for (line, (depth, named, index, bold)) in markdown.lines().zip(candidates) {
+        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+            fenced = !fenced;
         }
-        .or_else(|| {
-            SECTIONS.iter().position(|title| {
-                stripped.eq_ignore_ascii_case(title)
-                    || stripped.eq_ignore_ascii_case(title.split_once(". ").unwrap().1)
-            })
-        });
+        let recognized = if !fenced && (!has_named_sections || named.is_some())
+            && ((depth > 0 && Some(depth) == main_depth)
+            || (depth == 0 && (named.is_some() || (main_depth.is_none() && bold)))) {
+            index
+        } else { None };
         if let Some(index) = recognized {
             current = Some(index);
-            continue;
-        }
-        if let Some(index) = current {
+        } else if let Some(index) = current {
             result[index].push_str(line);
             result[index].push('\n');
         } else if !line.trim_start().starts_with("# ") {
@@ -363,9 +374,7 @@ fn split_sections(markdown: &str) -> Vec<String> {
             preamble.push('\n');
         }
     }
-    if current.is_none() && !preamble.trim().is_empty() {
-        result[3] = preamble;
-    }
+    if current.is_none() && !preamble.trim().is_empty() { result[3] = preamble; }
     result
 }
 
@@ -450,6 +459,47 @@ mod tests {
         assert!(context().validate_generated(&report).is_ok());
     }
     #[test]
+    fn heading_variants_and_nested_numbering_preserve_scientific_detail() {
+        for separator in [". ", ": ", " — ", "—", "–", ") "] {
+            let report = SECTIONS.iter().enumerate().map(|(i, title)| {
+                let title = title.split_once(". ").unwrap().1;
+                format!("## {:02}{separator}{title}\nSection {} evidence.\n### 1. Assay rationale\nRetain rationale {}.\n**2. Alternative explanation**\nKeep alternative.\n", i + 1, i + 1, i + 1)
+            }).collect::<String>();
+            assert!(validate_sections(&report).is_ok(), "{separator}");
+            let parts = split_sections(&report);
+            assert!(parts[3].contains("Section 4 evidence."));
+            assert!(parts[3].contains("Retain rationale 4."));
+            assert!(parts[3].contains("**2. Alternative explanation**"));
+            assert!(!parts[0].contains("Retain rationale 4."));
+        }
+    }
+    #[test]
+    fn bold_report_headings_and_same_depth_numbered_subtopics_remain_intact() {
+        for heading in ["**", "## "] {
+            let report = SECTIONS.iter().map(|s| {
+                let suffix = if heading == "**" { "**" } else { "" };
+                format!("{heading}{s}{suffix}\nEvidence.\n## 1. Local analysis\nKeep local analysis in {s}.\n")
+            }).collect::<String>();
+            assert!(validate_sections(&report).is_ok());
+            let parts = split_sections(&report);
+            assert!(parts[3].contains("Keep local analysis in 04. Discussion Minutes."));
+            assert!(!parts[0].contains("Keep local analysis in 04. Discussion Minutes."));
+        }
+    }
+    #[test]
+    fn translated_headings_and_code_blocks_do_not_lose_discussion() {
+        let report = (1..=9).map(|i| format!("## {i}. Titre traduit\nEvidence {i}.\n```markdown\n# 1. Example\n```\n")).collect::<String>();
+        assert!(validate_sections(&report).is_ok());
+        assert!(split_sections(&report)[3].contains("Evidence 4."));
+        assert!(split_sections(&report)[3].contains("# 1. Example"));
+        let missing = SECTIONS.iter().enumerate().filter(|(i, _)| *i != 3)
+            .map(|(_, s)| format!("## {s}\nEvidence.\n")).collect::<String>();
+        let error = validate_sections(&missing).unwrap_err();
+        assert!(error.contains("04. Discussion Minutes"));
+        assert!(!error.contains("previous report was retained"));
+        assert!(validate_sections(&missing.replace("Evidence.", "")).is_err());
+    }
+    #[test]
     fn only_embeds_local_whitelisted_crops_and_deduplicates() {
         let report=context().render("## 04. Discussion Minutes\nResult [00:12]\n[[CROP:S001]]\n[[CROP:S001]]\n[[CROP:S999]]\n![wrong](https://example.org/image.png)");
         assert_eq!(report.matches("![Screen crop").count(), 1);
@@ -479,12 +529,13 @@ mod tests {
         let c = context();
         let result = crate::summary::processor::generate_meeting_summary(
             &reqwest::Client::new(), &crate::summary::llm_client::LLMProvider::CustomOpenAI,
-            "ornith-ai/Ornith-1.5-397B", &key,
+            &std::env::var("MEETILY_SYNTHETIC_MODEL").unwrap_or_else(|_| "ornith-ai/Ornith-1.5-397B".into()), &key,
             "[00:12] Maya: This is a synthetic assay review. The pilot cohort contains 42 samples. No efficacy conclusion can be drawn.\n[00:20] Alex: I propose adding a second dose group, but we have not agreed to that.\n[00:30] Maya: We agree to validate the assay with blinded controls before interpreting results. I will prepare the validation protocol by Friday.\n[00:40] Alex: Agreed. The next review date is not set.",
             &c.enrich_prompt("Use concise English."), TEMPLATE_ID, &template, 24000,
             None, Some("https://gateway.api.tamu.ai/v1"), Some(16384), Some(0.3), None,
             None, None, Some("en"), Some("en"), None,
         ).await.expect("Synthetic gateway generation failed");
+        c.validate_generated(&result.final_markdown).expect("All report sections must contain source-grounded content");
         let report = c.render(&result.final_markdown);
         for section in SECTIONS {
             assert!(report.contains(section));

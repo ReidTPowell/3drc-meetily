@@ -64,7 +64,7 @@ pub fn build_openai_compat_chat_body(
         (None, None, None)
     };
 
-    serde_json::json!(ChatRequest {
+    let mut body = serde_json::json!(ChatRequest {
         model: model_name.to_string(),
         stream: false,
         messages: vec![
@@ -81,7 +81,64 @@ pub fn build_openai_compat_chat_body(
         temperature: temperature_val,
         top_p: top_p_val,
         reasoning_effort: (*provider == LLMProvider::Ollama).then_some("none"),
-    })
+    });
+    // Gateway aliases may have a namespace or a protected.* prefix.
+    let model = model_name.rsplit('/').next().unwrap_or(model_name)
+        .strip_prefix("protected.").unwrap_or(model_name.rsplit('/').next().unwrap_or(model_name));
+    let reasoning_model = ["o1", "o3", "o4"].iter().any(|prefix| {
+        model == *prefix || model.starts_with(&format!("{prefix}-"))
+    }) || model.strip_prefix("gpt-").and_then(|s| s.split(['.', '-']).next())
+        .and_then(|s| s.parse::<u32>().ok()).is_some_and(|major| major >= 5);
+    if reasoning_model && matches!(provider, LLMProvider::CustomOpenAI | LLMProvider::OpenAI) {
+        let fields = body.as_object_mut().unwrap();
+        if let Some(limit) = fields.remove("max_tokens") {
+            fields.insert("max_completion_tokens".into(), limit);
+        }
+        fields.remove("temperature");
+        fields.remove("top_p");
+    }
+    body
+}
+
+// Only negotiate explicitly rejected optional parameters. Never echo a provider's
+// error text: it can contain transcript fragments, credentials or proxy HTML.
+fn compatible_retry_body(status: reqwest::StatusCode, raw: &str, body: &serde_json::Value) -> Option<serde_json::Value> {
+    if status.as_u16() != 400 { return None; }
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let error = value.get("error")?;
+    let param = error.get("param")?.as_str()?;
+    let message = error.get("message").and_then(|v| v.as_str()).unwrap_or_default().to_ascii_lowercase();
+    let code = error.get("code").and_then(|v| v.as_str()).unwrap_or_default();
+    if !matches!(code, "unsupported_parameter" | "unsupported_value")
+        && !message.contains("not supported") && !message.contains("unsupported") {
+        return None;
+    }
+    let mut retry = body.clone();
+    let fields = retry.as_object_mut()?;
+    match param {
+        "temperature" | "top_p" => { fields.remove(param)?; }
+        "max_tokens" if message.contains("max_completion_tokens") => {
+            let limit = fields.remove("max_tokens")?;
+            fields.insert("max_completion_tokens".into(), limit);
+        }
+        _ => return None,
+    }
+    Some(retry)
+}
+
+fn llm_http_error(status: reqwest::StatusCode, raw: &str) -> String {
+    let value = serde_json::from_str::<serde_json::Value>(raw).unwrap_or_default();
+    let error = value.get("error").unwrap_or(&value);
+    let code = error.get("code").and_then(|v| v.as_str()).unwrap_or_default();
+    let hint = match (status.as_u16(), code) {
+        (_, "context_length_exceeded") => "The transcript and requested output exceed this model's context limit. Select a model with a larger context window or reduce the input.",
+        (_, "model_not_found") => "The selected model is unavailable to this connection. Refresh the model list and choose an accessible model.",
+        (400, _) => "The provider rejected the request format or model settings. Check model compatibility and token limits in Summary settings.",
+        (401 | 403, _) => "Check the API key, sign-in and access to the selected model.",
+        (429, _) => "The provider's rate limit or usage allowance was reached. Check its allowance and retry later.",
+        _ => "Check provider availability and the selected model, then retry.",
+    };
+    format!("LLM API request failed with status {status}. {hint}")
 }
 
 // Generic structure for OpenAI-compatible API chat responses
@@ -461,57 +518,31 @@ pub(crate) async fn generate_summary(
         })?
     };
 
-    let response = if response.status().is_success() {
-        response
-    } else {
+    let mut response = response;
+    let mut retry_body = request_body;
+    let mut retries = 0;
+    while !response.status().is_success() {
         let status = response.status();
         let error_body = await_or_cancel(response.text(), cancellation_token)
-            .await?
-            .unwrap_or_else(|error| format!("Failed to read LLM error response body: {error}"));
-        if provider != &LLMProvider::Ollama || !ollama_rejects_reasoning_effort(status, &error_body) {
-            warn!("{}", llm_http_failure_log_message(provider, status, error_body.len()));
-            return Err(format!(
-                "LLM API request failed with status {}. Check the API key, sign-in, model access, or provider usage allowance.",
-                status
-            ));
-        }
-
-        warn!("Ollama rejected reasoning_effort; retrying once without it");
-        let mut retry_body = request_body;
-        retry_body
-            .as_object_mut()
-            .ok_or_else(|| "Failed to prepare Ollama compatibility retry".to_string())?
-            .remove("reasoning_effort");
-        let retry_future = client
-            .post(api_url)
-            .headers(headers)
-            .json(&retry_body)
-            .timeout(REQUEST_TIMEOUT_DURATION)
-            .send();
-        await_or_cancel(retry_future, cancellation_token)
-            .await?
-            .map_err(|e| {
-                if e.is_timeout() {
-                    format!(
-                        "LLM retry request timed out after {} seconds",
-                        REQUEST_TIMEOUT_DURATION.as_secs()
-                    )
-                } else {
-                    format!("Failed to send retry request to LLM: {}", e)
-                }
-            })?
-    };
-
-    if !response.status().is_success() {
-        let status = response.status();
-        let error_body = await_or_cancel(response.text(), cancellation_token)
-            .await?
-            .unwrap_or_else(|error| format!("Failed to read LLM error response body: {error}"));
+            .await?.unwrap_or_default();
         warn!("{}", llm_http_failure_log_message(provider, status, error_body.len()));
-        return Err(format!(
-            "LLM API request failed with status {}. Check the API key, sign-in, model access, or provider usage allowance.",
-            status
-        ));
+        let next_body = if provider == &LLMProvider::Ollama && retries == 0
+            && ollama_rejects_reasoning_effort(status, &error_body) {
+            let mut next = retry_body.clone();
+            next.as_object_mut().unwrap().remove("reasoning_effort");
+            Some(next)
+        } else if matches!(provider, LLMProvider::CustomOpenAI | LLMProvider::OpenAI) && retries < 3 {
+            compatible_retry_body(status, &error_body, &retry_body)
+        } else { None };
+        let Some(next) = next_body else { return Err(llm_http_error(status, &error_body)); };
+        retry_body = next;
+        retries += 1;
+        // Retry only against the same authorized endpoint and selected model.
+        response = await_or_cancel(client.post(api_url.clone()).headers(headers.clone())
+            .json(&retry_body).timeout(REQUEST_TIMEOUT_DURATION).send(), cancellation_token)
+            .await?.map_err(|e| if e.is_timeout() {
+                format!("LLM retry request timed out after {} seconds", REQUEST_TIMEOUT_DURATION.as_secs())
+            } else { "Failed to send compatibility retry to LLM".into() })?;
     }
 
     // Parse response based on provider
@@ -566,6 +597,109 @@ mod tests {
         sync::oneshot,
         time::{timeout, Duration},
     };
+
+    #[test]
+    fn reasoning_models_use_compatible_options_and_classic_models_keep_sampling() {
+        for model in ["gpt-6.1-sol", "protected.gpt-5-mini", "openai/o3", "o4-mini"] {
+            let body = build_openai_compat_chat_body(&LLMProvider::CustomOpenAI, model, "sys", "user", Some(16384), Some(0.3), Some(0.9));
+            assert_eq!(body["max_completion_tokens"], 16384);
+            for field in ["max_tokens", "temperature", "top_p"] { assert!(body.get(field).is_none()); }
+            assert_eq!(body["model"], model);
+        }
+        let body = build_openai_compat_chat_body(&LLMProvider::CustomOpenAI, "protected.gpt-4.1", "sys", "user", Some(8192), Some(0.3), None);
+        assert_eq!(body["max_tokens"], 8192);
+        assert!(body.get("temperature").is_some());
+    }
+
+    #[test]
+    fn compatibility_retry_requires_an_explicit_rejected_optional_parameter() {
+        let body = json!({"model":"alias", "max_tokens":123, "temperature":0.3, "messages":[]});
+        let error = r#"{"error":{"param":"temperature","message":"Unsupported value: temperature"}}"#;
+        let next = compatible_retry_body(reqwest::StatusCode::BAD_REQUEST, error, &body).unwrap();
+        assert!(next.get("temperature").is_none());
+        assert_eq!(next["max_tokens"], 123);
+        assert!(compatible_retry_body(reqwest::StatusCode::BAD_REQUEST, error, &next).is_none());
+        assert!(compatible_retry_body(reqwest::StatusCode::UNAUTHORIZED, error, &body).is_none());
+        for raw in [r#"{"error":{"param":"model","message":"unsupported model"}}"#, r#"{"error":{"param":"temperature","message":"quota exceeded"}}"#, "<html>private</html>"] {
+            assert!(compatible_retry_body(reqwest::StatusCode::BAD_REQUEST, raw, &body).is_none());
+            assert!(!llm_http_error(reqwest::StatusCode::BAD_REQUEST, raw).contains(raw));
+        }
+        let token_error = r#"{"error":{"param":"max_tokens","message":"Unsupported parameter; use max_completion_tokens"}}"#;
+        let next = compatible_retry_body(reqwest::StatusCode::BAD_REQUEST, token_error, &body).unwrap();
+        assert_eq!(next["max_completion_tokens"], 123);
+        assert!(next.get("max_tokens").is_none());
+        assert!(llm_http_error(reqwest::StatusCode::BAD_REQUEST, r#"{"error":{"code":"context_length_exceeded"}}"#).contains("context limit"));
+    }
+
+    #[tokio::test]
+    async fn custom_parameter_retry_preserves_endpoint_model_and_token_budget() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for attempt in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let raw = read_http_request(&mut stream).await;
+                let body = request_json(&raw);
+                assert!(std::str::from_utf8(&raw).unwrap().starts_with("POST /v1/chat/completions "));
+                assert_eq!(body["model"], "gateway-alias");
+                assert_eq!(body["max_tokens"], 123);
+                assert_eq!(body.get("temperature").is_some(), attempt == 0);
+                let (status, response) = if attempt == 0 {
+                    ("400 Bad Request", json!({"error":{"param":"temperature","code":"unsupported_value","message":"Unsupported value"}}))
+                } else {
+                    ("200 OK", json!({"choices":[{"message":{"content":"Complete minutes."},"finish_reason":"stop"}]}))
+                };
+                let response = response.to_string();
+                stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let result = generate_summary(&Client::new(), &LLMProvider::CustomOpenAI, "gateway-alias", "synthetic-key", "system", "synthetic source", None, Some(&format!("http://{address}/v1")), Some(123), Some(0.3), None, None, None).await.unwrap();
+        assert_eq!(result.content, "Complete minutes.");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn scientific_report_repairs_once_with_original_source_and_rejects_failed_repair() {
+        for succeeds in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let complete = crate::scientific_report::SECTIONS.iter()
+                .map(|s| format!("## {s}\nSynthetic source: 42 samples; no efficacy conclusion.\n"))
+                .collect::<String>();
+            let server = tokio::spawn(async move {
+                for attempt in 0..3 {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let raw = read_http_request(&mut stream).await;
+                    let request = request_json(&raw);
+                    if attempt == 2 {
+                        let prompt: serde_json::Value = serde_json::from_str(request["messages"][1]["content"].as_str().unwrap()).unwrap();
+                        assert_eq!(prompt["source_transcript"], "Synthetic source: 42 samples; no efficacy conclusion.");
+                        assert_eq!(prompt["source_context_and_visual_evidence"], "No images supplied.");
+                        assert_eq!(prompt["required_headings"][3], "04. Discussion Minutes");
+                        assert!(prompt["incomplete_draft"].as_str().unwrap().contains("42"));
+                    }
+                    let content = if attempt == 2 && succeeds { complete.as_str() }
+                        else { "## 01. Executive Summary\n42 samples; no efficacy conclusion." };
+                    let response = json!({"choices":[{"message":{"content":content},"finish_reason":"stop"}]}).to_string();
+                    stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).as_bytes()).await.unwrap();
+                }
+            });
+            let template = crate::summary::templates::get_template(crate::scientific_report::TEMPLATE_ID).unwrap();
+            let result = crate::summary::processor::generate_meeting_summary(
+                &Client::new(), &LLMProvider::CustomOpenAI, "gpt-6.1-sol", "synthetic-key",
+                "Synthetic source: 42 samples; no efficacy conclusion.", "No images supplied.",
+                crate::scientific_report::TEMPLATE_ID, &template, 24000, None,
+                Some(&format!("http://{address}/v1")), Some(16384), Some(0.3), None,
+                None, None, Some("en"), Some("en"), None,
+            ).await;
+            if succeeds {
+                let result = result.unwrap();
+                assert!(crate::scientific_report::validate_sections(&result.final_markdown).is_ok());
+                assert_eq!(result.final_markdown, result.english_markdown);
+            } else { assert!(result.unwrap_err().contains("04. Discussion Minutes")); }
+            server.await.unwrap();
+        }
+    }
 
     async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Vec<u8> {
         let mut request = Vec::new();
