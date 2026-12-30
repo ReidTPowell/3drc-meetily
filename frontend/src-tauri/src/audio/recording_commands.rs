@@ -136,6 +136,22 @@ static RECORDING_MANAGER: Mutex<Option<RecordingManager>> = Mutex::new(None);
 static TRANSCRIPTION_TASK: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 
 static FINALIZATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+// Keep the native job count accurate even if a finalizer is cancelled or panics.
+struct FinalizationGuard;
+
+impl FinalizationGuard {
+    fn begin() -> Self {
+        FINALIZATIONS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for FinalizationGuard {
+    fn drop(&mut self) {
+        FINALIZATIONS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 static SAVE_QUEUE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[tauri::command]
@@ -902,10 +918,10 @@ async fn stop_recording_for_session<R: Runtime>(
     let session_id = manager.get_state().session_id.clone();
     let title = manager.get_meeting_name().unwrap_or_else(|| "New Meeting".into());
     let folder = manager.get_meeting_folder().map(|p| p.to_string_lossy().into_owned());
-    FINALIZATIONS.fetch_add(1, Ordering::SeqCst);
+    let finalization = FinalizationGuard::begin();
     IS_RECORDING.store(false, Ordering::SeqCst);
     let _ = app.emit("recording-stopped", serde_json::json!({
-        "session_id": session_id, "meeting_name": title, "folder_path": folder
+        "message": "Audio capture stopped", "session_id": session_id, "meeting_name": title, "folder_path": folder
     }));
     crate::tray::update_tray_menu(&app);
     tauri::async_runtime::spawn(async move {
@@ -925,11 +941,12 @@ async fn stop_recording_for_session<R: Runtime>(
             state.db_manager.pool(), &title, &segments, folder,
         ).await;
         let meeting_id = saved.ok();
-        let _ = app.emit("meeting-finalized", serde_json::json!({
+        drop(_permit);
+        drop(finalization);
+        let _ = app.emit_to("main", "meeting-finalized", serde_json::json!({
             "session_id": session_id, "title": title, "meeting_id": meeting_id,
             "warning": audio_failed || worker_failed
         }));
-        drop(_permit);
         let manager_for_cleanup = Some(manager);
         let analytics_data = if let Some(ref manager) = manager_for_cleanup {
             let state = manager.get_state();
@@ -1032,7 +1049,6 @@ async fn stop_recording_for_session<R: Runtime>(
             }
         }
 
-        FINALIZATIONS.fetch_sub(1, Ordering::SeqCst);
         let config = crate::api::api::api_get_transcript_config(app.clone(), app.state(), None).await;
         let parakeet = matches!(config, Ok(Some(c)) if c.provider == "parakeet");
         super::common::unload_engine_after_batch(parakeet).await;

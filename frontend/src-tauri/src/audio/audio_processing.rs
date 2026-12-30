@@ -747,3 +747,20 @@ pub fn write_transcript_json_to_file(
 
     Ok(file_path.to_string_lossy().to_string())
 }
+
+#[cfg(test)]
+mod meeting_folder_tests {
+    use super::create_meeting_folder;
+
+    #[test]
+    fn consecutive_meetings_with_the_same_title_keep_separate_files() {
+        let base = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let first = create_meeting_folder(&base, "Weekly meeting", true).unwrap();
+        std::fs::write(first.join("transcripts.json"), "first").unwrap();
+        let second = create_meeting_folder(&base, "Weekly meeting", true).unwrap();
+        assert_ne!(first, second);
+        assert!(!second.join("transcripts.json").exists());
+        assert!(second.join(".checkpoints").is_dir());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+}

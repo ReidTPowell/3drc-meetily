@@ -1005,6 +1005,10 @@ pub fn run() {
                     log::info!("Application exiting, cleaning up resources...");
                     tauri::async_runtime::block_on(async {
                         screenshots::stop().await;
+                        // Let stopped sessions finish writing their audio and SQLite rows on quit.
+                        while audio::recording_commands::pending_meeting_finalizations() > 0 {
+                            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        }
                         // Clean up database connection and checkpoint WAL
                         if let Some(app_state) = _app_handle.try_state::<state::AppState>() {
                             log::info!("Starting database cleanup...");
