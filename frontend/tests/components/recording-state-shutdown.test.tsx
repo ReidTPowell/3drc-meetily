@@ -39,6 +39,12 @@ test(`admitted shutdown preserves later processing, recovered=${recovered}`, asy
     await act(async () => { state!.setStatus(RecordingStatus.PROCESSING_TRANSCRIPTS); });
     await act(async () => { progress!({ payload: { stage: 'stopping_audio' } }); });
     expect(state!.status).toBe(RecordingStatus.PROCESSING_TRANSCRIPTS);
+    await act(async () => { handlers.get('recording-stopped')!({ payload: { session_id: 'first' } }); });
+    expect(state!.status).toBe(RecordingStatus.IDLE);
+    await act(async () => { handlers.get('recording-started')!({ payload: { session_id: 'second' } }); });
+    expect(state!.status).toBe(RecordingStatus.RECORDING);
+    await act(async () => { handlers.get('meeting-finalized')?.({ payload: { session_id: 'first' } }); });
+    expect(state!.status).toBe(RecordingStatus.RECORDING);
   } finally {
     await act(async () => { view!.unmount(); });
   }

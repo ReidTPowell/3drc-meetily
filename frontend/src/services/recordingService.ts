@@ -135,8 +135,8 @@ export class RecordingService {
    * @param callback - Function to call when recording starts
    * @returns Promise that resolves to unlisten function
    */
-  async onRecordingStarted(callback: () => void): Promise<UnlistenFn> {
-    return listen('recording-started', callback);
+  async onRecordingStarted(callback: (sessionId: string) => void): Promise<UnlistenFn> {
+    return listen<{session_id: string}>('recording-started', e => callback(e.payload.session_id));
   }
 
   /**

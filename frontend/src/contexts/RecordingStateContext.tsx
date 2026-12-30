@@ -176,20 +176,10 @@ export function RecordingStateProvider({ children }: { children: React.ReactNode
         const unlistenStopped = await recordingService.onRecordingStopped((payload) => {
 
           setState(prev => {
-            // Set status to STOPPING if not already in stop flow
-            // This ensures smooth UI transition for tray/keyboard stops
-            const newStatus = [
-              RecordingStatus.STOPPING,
-              RecordingStatus.PROCESSING_TRANSCRIPTS,
-              RecordingStatus.SAVING
-            ].includes(prev.status)
-              ? prev.status  // Already in stop flow
-              : RecordingStatus.STOPPING;  // New stop, transition smoothly
-
             return {
               ...prev,
-              status: newStatus,
-              statusMessage: newStatus === RecordingStatus.STOPPING ? 'Stopping recording...' : prev.statusMessage,
+              status: RecordingStatus.IDLE,
+              statusMessage: '',
               isRecording: false,
               isPaused: false,
               isActive: false,

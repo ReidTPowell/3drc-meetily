@@ -92,10 +92,10 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
         await indexedDBService.init();
 
         // Listen for recording-started event
-        unlistenRecordingStarted = await recordingService.onRecordingStarted(async () => {
+        unlistenRecordingStarted = await recordingService.onRecordingStarted(async (sessionId) => {
           try {
             // Generate unique meeting ID
-            const meetingId = `meeting-${Date.now()}`;
+            const meetingId = sessionId || `meeting-${Date.now()}`;
             setCurrentMeetingId(meetingId);
 
             // Store in sessionStorage as fallback for markMeetingAsSaved
@@ -286,6 +286,7 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
       try {
         console.log('🔥 Setting up MAIN transcript listener during component initialization...');
         unlistenFn = await transcriptService.onTranscriptUpdate((update) => {
+          if (update.session_id && update.session_id !== sessionStorage.getItem('indexeddb_current_meeting_id')) return;
           const now = Date.now();
           console.log('🎯 MAIN LISTENER: Received transcript update:', {
             sequence_id: update.sequence_id,
@@ -323,7 +324,7 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
 
           // Save to IndexedDB (non-blocking)
           if (currentMeetingId) {
-            indexedDBService.saveTranscript(currentMeetingId, update)
+            indexedDBService.saveTranscript(update.session_id || currentMeetingId, update)
               .catch(err => console.warn('IndexedDB save failed:', err));
           }
 

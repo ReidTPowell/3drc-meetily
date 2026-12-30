@@ -47,6 +47,7 @@ pub struct DeviceInfo {
 }
 
 /// New recording saver using incremental saving strategy
+#[derive(Clone)]
 pub struct RecordingSaver {
     incremental_saver: Option<Arc<AsyncMutex<IncrementalAudioSaver>>>,
     meeting_folder: Option<PathBuf>,

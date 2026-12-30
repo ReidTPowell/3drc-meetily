@@ -40,10 +40,20 @@ pub fn create_meeting_folder(
     let timestamp = Utc::now().format("%Y-%m-%d_%H-%M").to_string();
     let sanitized_name = sanitize_filename(meeting_name);
     let folder_name = format!("{}_{}", sanitized_name, timestamp);
-    let meeting_folder = base_path.join(folder_name);
+    std::fs::create_dir_all(base_path)?;
+    let mut meeting_folder = base_path.join(&folder_name);
+    let mut suffix = 2;
+    loop {
+        match std::fs::create_dir(&meeting_folder) {
+            Ok(()) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                meeting_folder = base_path.join(format!("{folder_name}_{suffix}"));
+                suffix += 1;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
 
-    // Create main meeting folder
-    std::fs::create_dir_all(&meeting_folder)?;
 
     // Only create .checkpoints subdirectory if requested (when auto_save is true)
     if create_checkpoints_dir {

@@ -759,6 +759,7 @@ pub fn run() {
             stop_recording,
             is_recording,
             get_transcription_status,
+            audio::recording_commands::pending_meeting_finalizations,
             read_audio_file,
             save_transcript,
             doodle::doodle_sync,

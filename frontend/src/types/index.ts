@@ -20,6 +20,7 @@ export interface Transcript {
 }
 
 export interface TranscriptUpdate {
+  session_id?: string;
   text: string;
   timestamp: string; // Wall-clock time for reference
   source: string;

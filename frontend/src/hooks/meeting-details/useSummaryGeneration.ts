@@ -19,7 +19,7 @@ import {
 } from '@/lib/summary-language-preferences';
 import { parseSummaryContent, readSummaryMetadata } from '@/lib/summary-content';
 
-async function resolveSummaryLanguage(
+export async function resolveSummaryLanguage(
   meetingId: string,
   transcriptTexts: string[]
 ): Promise<string | null> {

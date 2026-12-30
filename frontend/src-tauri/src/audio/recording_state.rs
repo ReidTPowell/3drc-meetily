@@ -99,6 +99,7 @@ pub struct RecordingStats {
 
 /// Unified state management for audio recording
 pub struct RecordingState {
+    pub session_id: String,
     #[cfg(target_os = "linux")]
     pub(crate) capture_cancel: Mutex<Arc<AtomicBool>>,
     // Core recording state
@@ -134,6 +135,7 @@ pub struct RecordingState {
 impl RecordingState {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
+            session_id: uuid::Uuid::new_v4().to_string(),
             #[cfg(target_os = "linux")]
             capture_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             is_recording: AtomicBool::new(false),
@@ -410,6 +412,7 @@ impl RecordingState {
 impl Default for RecordingState {
     fn default() -> Self {
         Self {
+            session_id: uuid::Uuid::new_v4().to_string(),
             #[cfg(target_os = "linux")]
             capture_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             is_recording: AtomicBool::new(false),

@@ -406,7 +406,7 @@ impl RecordingManager {
             }
             Err(e) => {
                 error!("Failed to save recording: {}", e);
-                // Don't fail the stop operation if saving fails
+                return Err(anyhow::anyhow!(e));
             }
         }
 
@@ -542,7 +542,11 @@ impl RecordingManager {
         self.recording_saver.set_meeting_name(name);
     }
 
-    /// Add a structured transcript segment to be saved later
+    /// Bind a worker to this session even after capture has stopped.
+    pub(super) fn transcript_writer(&self) -> RecordingSaver {
+        self.recording_saver.clone()
+    }
+
     pub fn add_transcript_segment(&self, segment: super::recording_saver::TranscriptSegment) {
         self.recording_saver.add_transcript_segment(segment);
     }

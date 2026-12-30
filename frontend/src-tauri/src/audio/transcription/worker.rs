@@ -161,6 +161,7 @@ fn emit_worker_log_snapshot(stats: WorkerLogStats, final_summary: bool) {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct TranscriptUpdate {
+    pub session_id: String,
     pub text: String,
     pub timestamp: String, // Wall-clock time for reference (e.g., "14:30:05")
     pub source: String,
@@ -171,7 +172,7 @@ pub struct TranscriptUpdate {
     // NEW: Recording-relative timestamps for playback sync
     pub audio_start_time: f64, // Seconds from recording start (e.g., 125.3)
     pub audio_end_time: f64,   // Seconds from recording start (e.g., 128.6)
-    pub duration: f64,          // Segment duration in seconds (e.g., 3.3)
+    pub duration: f64,         // Segment duration in seconds (e.g., 3.3)
 }
 
 // NOTE: get_transcript_history and get_recording_meeting_name functions
@@ -181,20 +182,25 @@ pub struct TranscriptUpdate {
 pub fn start_transcription_task<R: Runtime>(
     app: AppHandle<R>,
     transcription_receiver: tokio::sync::mpsc::UnboundedReceiver<AudioChunk>,
+    writer: super::super::RecordingSaver,
+    session: Arc<super::super::RecordingState>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         info!("Starting transcription worker task");
 
-        let transcription_engine = match super::engine::get_or_init_transcription_engine(&app).await {
+        let transcription_engine = match super::engine::get_or_init_transcription_engine(&app).await
+        {
             Ok(engine) => engine,
             Err(e) => {
                 error!("Failed to initialize transcription engine");
-                let _ = app.emit("transcription-error", serde_json::json!({
+                if super::super::recording_commands::session_live(&session) {
+                    let _ = app.emit("transcription-error", serde_json::json!({
                     "error": e,
                     "userMessage": "Recording failed: Unable to initialize speech recognition. Please check your model settings.",
                     "actionable": true,
                     "phase": "active"
                 }));
+                }
                 return;
             }
         };
@@ -217,6 +223,8 @@ pub fn start_transcription_task<R: Runtime>(
             let chunks_completed_clone = chunks_completed.clone();
             let chunks_queued_clone = chunks_queued.clone();
 
+            let writer = writer.clone();
+            let session = session.clone();
             worker_handles.push(tokio::spawn(async move {
                 let mut stats = WorkerLogStats::default();
                 let mut last_summary = Instant::now();
@@ -239,7 +247,7 @@ pub fn start_transcription_task<R: Runtime>(
                     if !engine_clone.is_model_loaded().await {
                         stats.record_failure(WorkerFailureCategory::ModelNotLoaded);
                     } else {
-                        match transcribe_chunk_with_provider(&engine_clone, chunk, &app_clone).await {
+                        match transcribe_chunk_with_provider(&engine_clone, chunk, &app_clone, &session).await {
                             Ok((transcript, confidence_opt, is_partial)) => {
                                 if let Some(confidence) = confidence_opt {
                                     stats.confidence_total += confidence as f64;
@@ -247,7 +255,7 @@ pub fn start_transcription_task<R: Runtime>(
                                 }
 
                                 if should_emit_transcript(&transcript) {
-                                    if SPEECH_DETECTED_EMITTED
+                                    if super::super::recording_commands::session_live(&session) && SPEECH_DETECTED_EMITTED
                                         .compare_exchange(
                                             false,
                                             true,
@@ -270,6 +278,7 @@ pub fn start_transcription_task<R: Runtime>(
                                     let sequence_id =
                                         SEQUENCE_COUNTER.fetch_add(1, Ordering::SeqCst);
                                     let update = TranscriptUpdate {
+                                        session_id: session.session_id.clone(),
                                         text: transcript,
                                         timestamp: format_current_timestamp(),
                                         source: "Audio".to_string(),
@@ -282,7 +291,18 @@ pub fn start_transcription_task<R: Runtime>(
                                         duration: chunk_duration,
                                     };
 
-                                    if app_clone.emit("transcript-update", &update).is_ok() {
+                                    let segment = crate::audio::recording_saver::TranscriptSegment {
+                    id: format!("seg_{}", update.sequence_id),
+                    text: update.text.clone(),
+                    audio_start_time: update.audio_start_time,
+                    audio_end_time: update.audio_end_time,
+                    duration: update.duration,
+                    display_time: update.timestamp.clone(), // Use wall-clock timestamp for display
+                    confidence: update.confidence,
+                    sequence_id: update.sequence_id,
+                };
+                                    writer.add_transcript_segment(segment);
+                                    if !super::super::recording_commands::session_live(&session) || app_clone.emit("transcript-update", &update).is_ok() {
                                         stats.emitted += 1;
                                         #[cfg(debug_assertions)]
                                         if should_log_transcript_snippet(stats.emitted) {
@@ -406,6 +426,7 @@ async fn transcribe_chunk_with_provider<R: Runtime>(
     engine: &TranscriptionEngine,
     chunk: AudioChunk,
     app: &AppHandle<R>,
+    session: &Arc<super::super::RecordingState>,
 ) -> std::result::Result<(String, Option<f32>, bool), TranscriptionError> {
     let speech_samples = if chunk.sample_rate != 16000 {
         crate::audio::audio_processing::resample_audio(&chunk.data, chunk.sample_rate, 16000)
@@ -432,7 +453,8 @@ async fn transcribe_chunk_with_provider<R: Runtime>(
                 }
                 Err(error) => {
                     let transcription_error = TranscriptionError::EngineFailed(error.to_string());
-                    let _ = app.emit(
+                    if super::super::recording_commands::session_live(&session) {
+                        let _ = app.emit(
                         "transcription-error",
                         &serde_json::json!({
                             "error": transcription_error.to_string(),
@@ -441,6 +463,7 @@ async fn transcribe_chunk_with_provider<R: Runtime>(
                             "phase": "active"
                         }),
                     );
+                    }
                     Err(transcription_error)
                 }
             }
@@ -450,7 +473,8 @@ async fn transcribe_chunk_with_provider<R: Runtime>(
                 Ok(text) => Ok((text.trim().to_string(), None, false)),
                 Err(error) => {
                     let transcription_error = TranscriptionError::EngineFailed(error.to_string());
-                    let _ = app.emit(
+                    if super::super::recording_commands::session_live(&session) {
+                        let _ = app.emit(
                         "transcription-error",
                         &serde_json::json!({
                             "error": transcription_error.to_string(),
@@ -459,6 +483,7 @@ async fn transcribe_chunk_with_provider<R: Runtime>(
                             "phase": "active"
                         }),
                     );
+                    }
                     Err(transcription_error)
                 }
             }
@@ -472,15 +497,17 @@ async fn transcribe_chunk_with_provider<R: Runtime>(
                     result.is_partial,
                 )),
                 Err(error) => {
-                    let _ = app.emit(
-                        "transcription-error",
-                        &serde_json::json!({
-                            "error": error.to_string(),
-                            "userMessage": format!("Transcription failed: {}", error),
-                            "actionable": false,
-                            "phase": "active"
-                        }),
-                    );
+                    if super::super::recording_commands::session_live(&session) {
+                        let _ = app.emit(
+                            "transcription-error",
+                            &serde_json::json!({
+                                "error": error.to_string(),
+                                "userMessage": format!("Transcription failed: {}", error),
+                                "actionable": false,
+                                "phase": "active"
+                            }),
+                        );
+                    }
                     Err(error)
                 }
             }
@@ -509,55 +536,55 @@ fn format_recording_time(seconds: f64) -> String {
     let secs = total_seconds % 60;
 
     format!("[{:02}:{:02}]", minutes, secs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_short_acknowledgements() {
+        assert!(should_emit_transcript("Yes"));
+        assert!(should_emit_transcript("ok"));
     }
 
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn keeps_short_acknowledgements() {
-            assert!(should_emit_transcript("Yes"));
-            assert!(should_emit_transcript("ok"));
-        }
-
-        #[test]
-        fn drops_empty_and_whitespace_only() {
-            assert!(!should_emit_transcript(""));
-            assert!(!should_emit_transcript("   "));
-        }
-
-        #[test]
-        fn logging_worker_sampling_and_diagnostics_are_bounded() {
-            for accepted_count in [1, 2, 3, 4, 5, 25, 50] {
-                assert!(should_log_transcript_snippet(accepted_count));
-            }
-            for accepted_count in [6, 24, 26, 49] {
-                assert!(!should_log_transcript_snippet(accepted_count));
-            }
-
-            let mut stats = WorkerLogStats::default();
-            for category in [
-                WorkerFailureCategory::ModelNotLoaded,
-                WorkerFailureCategory::EngineFailed,
-                WorkerFailureCategory::UnsupportedLanguage,
-                WorkerFailureCategory::SpeechDetectedEmit,
-                WorkerFailureCategory::TranscriptUpdateEmit,
-            ] {
-                stats.record_failure(category);
-            }
-            let snapshot = stats.snapshot_and_reset();
-            assert_eq!(snapshot.failed, 5);
-            assert_eq!(snapshot.model_not_loaded_failures, 1);
-            assert_eq!(snapshot.engine_failures, 1);
-            assert_eq!(snapshot.unsupported_language_failures, 1);
-            assert_eq!(snapshot.speech_detected_emit_failures, 1);
-            assert_eq!(snapshot.transcript_update_emit_failures, 1);
-            assert_eq!(stats.failed, 0);
-            assert_eq!(stats.model_not_loaded_failures, 0);
-            assert_eq!(stats.engine_failures, 0);
-            assert_eq!(stats.unsupported_language_failures, 0);
-            assert_eq!(stats.speech_detected_emit_failures, 0);
-            assert_eq!(stats.transcript_update_emit_failures, 0);
-        }
+    #[test]
+    fn drops_empty_and_whitespace_only() {
+        assert!(!should_emit_transcript(""));
+        assert!(!should_emit_transcript("   "));
     }
+
+    #[test]
+    fn logging_worker_sampling_and_diagnostics_are_bounded() {
+        for accepted_count in [1, 2, 3, 4, 5, 25, 50] {
+            assert!(should_log_transcript_snippet(accepted_count));
+        }
+        for accepted_count in [6, 24, 26, 49] {
+            assert!(!should_log_transcript_snippet(accepted_count));
+        }
+
+        let mut stats = WorkerLogStats::default();
+        for category in [
+            WorkerFailureCategory::ModelNotLoaded,
+            WorkerFailureCategory::EngineFailed,
+            WorkerFailureCategory::UnsupportedLanguage,
+            WorkerFailureCategory::SpeechDetectedEmit,
+            WorkerFailureCategory::TranscriptUpdateEmit,
+        ] {
+            stats.record_failure(category);
+        }
+        let snapshot = stats.snapshot_and_reset();
+        assert_eq!(snapshot.failed, 5);
+        assert_eq!(snapshot.model_not_loaded_failures, 1);
+        assert_eq!(snapshot.engine_failures, 1);
+        assert_eq!(snapshot.unsupported_language_failures, 1);
+        assert_eq!(snapshot.speech_detected_emit_failures, 1);
+        assert_eq!(snapshot.transcript_update_emit_failures, 1);
+        assert_eq!(stats.failed, 0);
+        assert_eq!(stats.model_not_loaded_failures, 0);
+        assert_eq!(stats.engine_failures, 0);
+        assert_eq!(stats.unsupported_language_failures, 0);
+        assert_eq!(stats.speech_detected_emit_failures, 0);
+        assert_eq!(stats.transcript_update_emit_failures, 0);
+    }
+}
